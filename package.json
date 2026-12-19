@@ -1,0 +1,31 @@
+{
+  "name": "tensorscope-bittensor",
+  "version": "1.0.0",
+  "private": false,
+  "type": "module",
+  "description": "Zero-dependency Bittensor Subtensor SCALE SDK, live Finney/Testnet dTAO AMM & Metagraph/Axon debugger, deterministic Yuma Consensus anti-gaming lab, and developer CLI.",
+  "license": "MIT",
+  "bin": {
+    "tensorscope": "./cli/tensorscope.mjs"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build:core": "tsc -p tsconfig.cli.json",
+    "build": "npm run build:core && vite build",
+    "capture": "npm run build:core && node scripts/capture_snapshot.mjs",
+    "test": "npm run build:core && node --test test/tensorscope.test.mjs",
+    "verify": "npm run build:core && node cli/tensorscope.mjs verify"
+  },
+  "dependencies": {
+    "@noble/hashes": "^1.8.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.7.3",
+    "vite": "^6.2.0"
+  }
+}

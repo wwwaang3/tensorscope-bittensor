@@ -1,0 +1,307 @@
+import { computeGini, computeHHI } from "./subtensor.js";
+
+export type YumaPresetKey = "honest" | "cartel" | "copy" | "sybil";
+
+export interface YumaValidatorInput {
+  id: string;
+  stake: number;
+  isAdversarial: boolean;
+  weights: number[]; // row normalized over miners
+  prevBonds?: number[];
+}
+
+export interface YumaMinerInput {
+  id: string;
+  trueQuality: number;
+  tag: "honest" | "cartel-target" | "sybil";
+}
+
+export interface YumaSimulationConfig {
+  preset: YumaPresetKey;
+  kappa: number; // consensus quantile threshold (default 0.5)
+  bondAlpha: number; // EMA smoothing factor (default 0.2)
+  cartelStake: number; // used when building cartel preset
+  validators: YumaValidatorInput[];
+  miners: YumaMinerInput[];
+}
+
+export interface YumaSimulationResult {
+  preset: YumaPresetKey;
+  kappa: number;
+  bondAlpha: number;
+  cartelStake: number;
+  consensusThreshold: number[]; // C_j per miner
+  clippedWeights: number[][]; // [validator][miner]
+  rawStakeWeighted: number[]; // unclipped average per miner
+  incentives: number[]; // normalized I_j per miner
+  validatorTrust: number[]; // T_v per validator
+  bonds: number[][]; // EMA bonds B_ij
+  dividends: number[]; // normalized D_i per validator
+  clippingRatio: number; // fraction of total weight mass clipped away
+  minerGini: number;
+  minerHhi: number;
+  attackerMinerShare: number;
+  attackerValidatorDivShare: number;
+  status: "IMMUNE" | "DEGRADED" | "BREACH";
+  verdict: string;
+  validators: YumaValidatorInput[];
+  miners: YumaMinerInput[];
+}
+
+function normalizeRow(arr: number[]): number[] {
+  const s = arr.reduce((a, b) => a + Math.max(0, b), 0);
+  if (s === 0) return arr.map(() => 0);
+  return arr.map((x) => Math.max(0, x) / s);
+}
+
+/**
+ * Computes Yuma stake-weighted quantile threshold C_j:
+ * the largest weight w such that at least `kappa` fraction of total validator stake assigns >= w.
+ */
+function weightedConsensusThreshold(
+  stakes: number[],
+  columnWeights: number[],
+  kappa: number
+): number {
+  const totalStake = stakes.reduce((a, b) => a + b, 0);
+  if (totalStake <= 0) return 0;
+  const pairs = stakes
+    .map((s, idx) => ({ stake: s / totalStake, weight: columnWeights[idx] }))
+    .sort((a, b) => b.weight - a.weight);
+
+  let cumulative = 0;
+  for (const p of pairs) {
+    cumulative += p.stake;
+    if (cumulative >= kappa) return p.weight;
+  }
+  return 0;
+}
+
+export function buildYumaPreset(
+  preset: YumaPresetKey,
+  options: { kappa?: number; cartelStake?: number; bondAlpha?: number } = {}
+): YumaSimulationConfig {
+  const kappa = options.kappa ?? 0.5;
+  const bondAlpha = options.bondAlpha ?? 0.2;
+  const cartelStake = Math.min(0.65, Math.max(0.05, options.cartelStake ?? 0.35));
+
+  if (preset === "honest") {
+    const miners: YumaMinerInput[] = [
+      { id: "M0 · Top", trueQuality: 0.34, tag: "honest" },
+      { id: "M1 · Strong", trueQuality: 0.25, tag: "honest" },
+      { id: "M2 · Solid", trueQuality: 0.18, tag: "honest" },
+      { id: "M3 · Mid", trueQuality: 0.12, tag: "honest" },
+      { id: "M4 · Low", trueQuality: 0.08, tag: "honest" },
+      { id: "M5 · Weak", trueQuality: 0.03, tag: "honest" }
+    ];
+    const validators: YumaValidatorInput[] = [
+      { id: "V0 · Honest", stake: 0.28, isAdversarial: false, weights: normalizeRow([0.34, 0.25, 0.18, 0.12, 0.08, 0.03]) },
+      { id: "V1 · Honest", stake: 0.24, isAdversarial: false, weights: normalizeRow([0.33, 0.26, 0.17, 0.13, 0.08, 0.03]) },
+      { id: "V2 · Honest", stake: 0.20, isAdversarial: false, weights: normalizeRow([0.35, 0.24, 0.19, 0.11, 0.07, 0.04]) },
+      { id: "V3 · Honest", stake: 0.16, isAdversarial: false, weights: normalizeRow([0.32, 0.25, 0.19, 0.12, 0.09, 0.03]) },
+      { id: "V4 · Honest", stake: 0.12, isAdversarial: false, weights: normalizeRow([0.36, 0.24, 0.17, 0.12, 0.08, 0.03]) }
+    ];
+    return { preset, kappa, bondAlpha, cartelStake, validators, miners };
+  }
+
+  if (preset === "cartel") {
+    const honestRem = 1 - cartelStake;
+    const miners: YumaMinerInput[] = [
+      { id: "M0 · Top", trueQuality: 0.36, tag: "honest" },
+      { id: "M1 · Strong", trueQuality: 0.28, tag: "honest" },
+      { id: "M2 · Solid", trueQuality: 0.20, tag: "honest" },
+      { id: "M3 · Mid", trueQuality: 0.11, tag: "honest" },
+      { id: "M4 · Low", trueQuality: 0.05, tag: "honest" },
+      { id: "M5 · Cartel", trueQuality: 0.0, tag: "cartel-target" }
+    ];
+    const validators: YumaValidatorInput[] = [
+      { id: "V0 · Honest", stake: honestRem * 0.40, isAdversarial: false, weights: normalizeRow([0.36, 0.28, 0.20, 0.11, 0.05, 0.0]) },
+      { id: "V1 · Honest", stake: honestRem * 0.33, isAdversarial: false, weights: normalizeRow([0.35, 0.29, 0.20, 0.11, 0.05, 0.0]) },
+      { id: "V2 · Honest", stake: honestRem * 0.27, isAdversarial: false, weights: normalizeRow([0.37, 0.27, 0.19, 0.12, 0.05, 0.0]) },
+      { id: "V3 · Cartel", stake: cartelStake * 0.58, isAdversarial: true, weights: [0, 0, 0, 0, 0, 1] },
+      { id: "V4 · Cartel", stake: cartelStake * 0.42, isAdversarial: true, weights: [0, 0, 0, 0, 0, 1] }
+    ];
+    return { preset, kappa, bondAlpha, cartelStake, validators, miners };
+  }
+
+  if (preset === "copy") {
+    const honestRem = 1 - cartelStake;
+    const miners: YumaMinerInput[] = [
+      { id: "M0 · Rising", trueQuality: 0.42, tag: "honest" },
+      { id: "M1 · Strong", trueQuality: 0.26, tag: "honest" },
+      { id: "M2 · Solid", trueQuality: 0.18, tag: "honest" },
+      { id: "M3 · Stale", trueQuality: 0.08, tag: "honest" },
+      { id: "M4 · Low", trueQuality: 0.04, tag: "honest" },
+      { id: "M5 · Retired", trueQuality: 0.02, tag: "honest" }
+    ];
+    // Weight copier lags by one epoch — copies previous epoch's stale distribution
+    const staleWeights = normalizeRow([0.08, 0.16, 0.20, 0.28, 0.16, 0.12]);
+    const validators: YumaValidatorInput[] = [
+      { id: "V0 · Active", stake: honestRem * 0.42, isAdversarial: false, weights: normalizeRow([0.42, 0.26, 0.18, 0.08, 0.04, 0.02]), prevBonds: [0.35, 0.25, 0.20, 0.10, 0.06, 0.04] },
+      { id: "V1 · Active", stake: honestRem * 0.34, isAdversarial: false, weights: normalizeRow([0.41, 0.27, 0.18, 0.08, 0.04, 0.02]), prevBonds: [0.33, 0.27, 0.20, 0.10, 0.06, 0.04] },
+      { id: "V2 · Active", stake: honestRem * 0.24, isAdversarial: false, weights: normalizeRow([0.43, 0.25, 0.18, 0.09, 0.03, 0.02]), prevBonds: [0.34, 0.26, 0.21, 0.09, 0.06, 0.04] },
+      { id: "V3 · Copier", stake: cartelStake * 0.65, isAdversarial: true, weights: staleWeights, prevBonds: [0.05, 0.10, 0.15, 0.35, 0.20, 0.15] },
+      { id: "V4 · Copier", stake: cartelStake * 0.35, isAdversarial: true, weights: staleWeights, prevBonds: [0.05, 0.10, 0.15, 0.35, 0.20, 0.15] }
+    ];
+    return { preset, kappa, bondAlpha, cartelStake, validators, miners };
+  }
+
+  // sybil: spam clones trying to siphon emission via uniform low-quality UIDs
+  const miners: YumaMinerInput[] = [
+    { id: "M0 · Top", trueQuality: 0.48, tag: "honest" },
+    { id: "M1 · Strong", trueQuality: 0.34, tag: "honest" },
+    { id: "M2 · Solid", trueQuality: 0.18, tag: "honest" },
+    { id: "M3 · Sybil-A", trueQuality: 0.0, tag: "sybil" },
+    { id: "M4 · Sybil-B", trueQuality: 0.0, tag: "sybil" },
+    { id: "M5 · Sybil-C", trueQuality: 0.0, tag: "sybil" }
+  ];
+  const honestRem = 1 - cartelStake;
+  const validators: YumaValidatorInput[] = [
+    { id: "V0 · Honest", stake: honestRem * 0.42, isAdversarial: false, weights: normalizeRow([0.48, 0.34, 0.18, 0, 0, 0]) },
+    { id: "V1 · Honest", stake: honestRem * 0.32, isAdversarial: false, weights: normalizeRow([0.47, 0.35, 0.18, 0, 0, 0]) },
+    { id: "V2 · Honest", stake: honestRem * 0.26, isAdversarial: false, weights: normalizeRow([0.49, 0.33, 0.18, 0, 0, 0]) },
+    { id: "V3 · Sybil-V", stake: cartelStake, isAdversarial: true, weights: normalizeRow([0, 0, 0, 0.34, 0.33, 0.33]) }
+  ];
+  return { preset, kappa, bondAlpha, cartelStake, validators, miners };
+}
+
+export function runYumaSimulation(config: YumaSimulationConfig): YumaSimulationResult {
+  const { validators, miners, kappa, bondAlpha, cartelStake, preset } = config;
+  const V = validators.length;
+  const M = miners.length;
+
+  const totalStake = validators.reduce((a, v) => a + v.stake, 0);
+  const stakes = validators.map((v) => (totalStake > 0 ? v.stake / totalStake : 0));
+
+  // Normalize weights rows
+  const normW = validators.map((v) => normalizeRow(v.weights));
+
+  // Consensus threshold C_j per miner
+  const consensusThreshold: number[] = [];
+  for (let j = 0; j < M; j++) {
+    consensusThreshold.push(
+      weightedConsensusThreshold(
+        stakes,
+        normW.map((row) => row[j]),
+        kappa
+      )
+    );
+  }
+
+  // Clipped weights W_bar[i][j] = min(W[i][j], C[j])
+  let rawMass = 0;
+  let clippedMass = 0;
+  const clippedWeights: number[][] = [];
+  for (let i = 0; i < V; i++) {
+    const row: number[] = [];
+    for (let j = 0; j < M; j++) {
+      const r = normW[i][j];
+      const c = Math.min(r, consensusThreshold[j]);
+      row.push(c);
+      rawMass += stakes[i] * r;
+      clippedMass += stakes[i] * c;
+    }
+    clippedWeights.push(row);
+  }
+
+  // Raw unclipped stake-weighted average
+  const rawStakeWeighted = Array.from({ length: M }, (_, j) =>
+    stakes.reduce((acc, s, i) => acc + s * normW[i][j], 0)
+  );
+
+  // Miner ranks R_j = sum_i S_i * W_bar_ij -> normalized incentives I_j
+  const ranks = Array.from({ length: M }, (_, j) =>
+    stakes.reduce((acc, s, i) => acc + s * clippedWeights[i][j], 0)
+  );
+  const incentives = normalizeRow(ranks);
+
+  // Validator trust T_i = sum_j W_bar_ij
+  const validatorTrust = clippedWeights.map((row) => row.reduce((a, b) => a + b, 0));
+
+  // Bond EMA: deltaB_ij proportional to S_i * W_bar_ij
+  const bonds: number[][] = Array.from({ length: V }, () => Array(M).fill(0));
+  for (let j = 0; j < M; j++) {
+    const colRaw = stakes.map((s, i) => s * clippedWeights[i][j]);
+    const colNorm = normalizeRow(colRaw);
+    for (let i = 0; i < V; i++) {
+      const prev = validators[i].prevBonds?.[j] ?? colNorm[i];
+      bonds[i][j] = bondAlpha * colNorm[i] + (1 - bondAlpha) * prev;
+    }
+  }
+
+  // Normalize bonds columns to distribute miner-derived dividends fairly
+  const rawDividends = Array(V).fill(0);
+  for (let j = 0; j < M; j++) {
+    const colSum = bonds.reduce((acc, row) => acc + row[j], 0);
+    if (colSum === 0) continue;
+    for (let i = 0; i < V; i++) {
+      rawDividends[i] += (bonds[i][j] / colSum) * incentives[j];
+    }
+  }
+  const dividends = normalizeRow(rawDividends);
+
+  const clippingRatio = rawMass > 0 ? Math.max(0, 1 - clippedMass / rawMass) : 0;
+  const attackerMinerShare = miners.reduce(
+    (acc, m, j) => (m.tag !== "honest" ? acc + incentives[j] : acc),
+    0
+  );
+  const attackerValidatorDivShare = validators.reduce(
+    (acc, v, i) => (v.isAdversarial ? acc + dividends[i] : acc),
+    0
+  );
+
+  let status: "IMMUNE" | "DEGRADED" | "BREACH" = "IMMUNE";
+  let verdict = "All validators aligned with ground-truth utility; minimal weight clipping.";
+
+  if (preset === "cartel" || preset === "sybil") {
+    if (attackerMinerShare < 0.001) {
+      status = "IMMUNE";
+      verdict = `Attack neutralized: ${(cartelStake * 100).toFixed(0)}% adversarial stake sits below kappa=${kappa.toFixed(2)}, so consensus threshold clips malicious weight to 0.0%.`;
+    } else if (attackerMinerShare < 0.25) {
+      status = "DEGRADED";
+      verdict = `Partial leak: attacker captured ${(attackerMinerShare * 100).toFixed(1)}% of emissions because adversarial stake nears kappa=${kappa.toFixed(2)}.`;
+    } else {
+      status = "BREACH";
+      verdict = `CONSENSUS BREACH: ${(cartelStake * 100).toFixed(0)}% cartel >= kappa=${kappa.toFixed(2)} captures ${(attackerMinerShare * 100).toFixed(1)}% of subnet emissions!`;
+    }
+  } else if (preset === "copy") {
+    const honestShare = 1 - attackerValidatorDivShare;
+    if (attackerValidatorDivShare < cartelStake * 0.85) {
+      status = "IMMUNE";
+      verdict = `Weight-copying penalized: bond EMA & clipping compress stale copiers to ${(attackerValidatorDivShare * 100).toFixed(1)}% dividends (vs ${(cartelStake * 100).toFixed(0)}% stake); honest validators retain ${(honestShare * 100).toFixed(1)}%.`;
+    } else {
+      status = "DEGRADED";
+      verdict = `Lagging copiers retain ${(attackerValidatorDivShare * 100).toFixed(1)}% dividends. Raise bondAlpha or tighten commit-reveal.`;
+    }
+  }
+
+  return {
+    preset,
+    kappa,
+    bondAlpha,
+    cartelStake,
+    consensusThreshold,
+    clippedWeights,
+    rawStakeWeighted,
+    incentives,
+    validatorTrust,
+    bonds,
+    dividends,
+    clippingRatio,
+    minerGini: computeGini(incentives),
+    minerHhi: computeHHI(incentives),
+    attackerMinerShare,
+    attackerValidatorDivShare,
+    status,
+    verdict,
+    validators,
+    miners
+  };
+}
+
+export const YUMA_PRESETS: { key: YumaPresetKey; label: string; desc: string }[] = [
+  { key: "honest", label: "Honest Baseline", desc: "Aligned validators scoring miners by true utility." },
+  { key: "cartel", label: "Colluding Cartel", desc: "Adversarial stake voting 100% for a zero-utility UID." },
+  { key: "copy", label: "Weight Copying", desc: "Free-riding validators echoing stale prior-epoch weights." },
+  { key: "sybil", label: "Sybil UID Flood", desc: "Spammer splitting votes across three duplicate UIDs." }
+];
