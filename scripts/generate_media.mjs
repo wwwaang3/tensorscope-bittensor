@@ -62,11 +62,11 @@ const titleHtml = `<!doctype html><html><body style="margin:0;width:1280px;heigh
   </div>
   <div style="display:flex;gap:28px;font-family:monospace;font-size:19px;color:#cdd9e5;">
     <div style="padding:14px 20px;border:1px solid #1e2733;border-radius:10px;background:#11161d;"><span style="color:#00e5b0;font-weight:700;">0</span> Polkadot.js Deps</div>
-    <div style="padding:14px 20px;border:1px solid #1e2733;border-radius:10px;background:#11161d;"><span style="color:#38bdf8;font-weight:700;">141</span> Finney + <span style="color:#38bdf8;font-weight:700;">745</span> Testnet SN</div>
-    <div style="padding:14px 20px;border:1px solid #1e2733;border-radius:10px;background:#11161d;"><span style="color:#00e5b0;font-weight:700;">100%</span> Byte-Exact SCALE</div>
+    <div style="padding:14px 20px;border:1px solid #1e2733;border-radius:10px;background:#11161d;"><span style="color:#38bdf8;font-weight:700;">147</span> Finney + <span style="color:#38bdf8;font-weight:700;">829</span> Testnet SN</div>
+    <div style="padding:14px 20px;border:1px solid #1e2733;border-radius:10px;background:#11161d;"><span style="color:#00e5b0;font-weight:700;">spec 607</span> · Chain 964</div>
   </div>
   <div style="margin-top:46px;font-family:monospace;font-size:17px;color:#6c798c;">
-    https://wwwaang3.github.io/tensorscope-bittensor/  ·  MIT Open Source  ·  @wwwaang3
+    https://wwwaang3.github.io/tensorscope-bittensor/  ·  MIT Open Source  ·  $0 Spend  ·  2026-12-31
   </div>
 </body></html>`;
 const titleHtmlPath = path.join(WORK_DIR, "title.html");
@@ -83,27 +83,27 @@ const segments = [
   {
     id: "01",
     img: titlePng,
-    text: "Introducing TensorScope, built for the 2026 Bittensor Global Hackathon, Track 2: Developer Tools and Infrastructure. TensorScope eliminates heavy Polkadot and Python boilerplate with a zero-dependency TypeScript SCALE SDK running directly in the browser and Node."
+    text: "Introducing TensorScope for the 2026 Bittensor Global Hackathon, Track 2: Developer Tools and Infrastructure. TensorScope replaces heavy Polkadot and Python stacks with a zero-dependency TypeScript SCALE SDK running directly in browsers and Node, verified live on chain 964 with zero wallet spend."
   },
   {
     id: "02",
     img: path.join(MEDIA_DIR, "01-dtao-explorer.jpg"),
-    text: "On the dynamic TAO explorer tab, TensorScope decodes live Finney Mainnet and Testnet subnet data directly from Subtensor state calls with zero trailing bytes. Developers inspect 141 mainnet subnets, spot prices, reserves, and simulate exact constant-product AMM slippage."
+    text: "On the dynamic TAO explorer tab, TensorScope decodes live Finney Mainnet and Testnet pools from Subtensor state calls with zero trailing bytes. Inspect 147 mainnet and 829 testnet subnets on specVersion 607, and simulate exact BigInt constant-product AMM slippage."
   },
   {
     id: "03",
     img: path.join(MEDIA_DIR, "02-metagraph-debugger.jpg"),
-    text: "In the Metagraph and Axon debugger, switch to any subnet such as Subnet 1 or Subnet 64 to decode all 256 neurons, verified S S 58 keys, validator permits, public serving axons, Gini inequality, and H H I concentration, with one-click JSON export."
+    text: "In the Metagraph and Axon debugger, switch to Subnet 1 or Subnet 64 to decode all 256 neurons, verified S S 58 keys, validator permits, serving axons, Gini inequality, and H H I concentration, with instant JSON export."
   },
   {
     id: "04",
     img: path.join(MEDIA_DIR, "03-yuma-lab.jpg"),
-    text: "The Yuma Anti-Gaming Lab lets subnet authors stress-test incentive mechanisms before mainnet launch. Compare honest baselines against colluding cartels, lagging weight copiers, and sybil floods while tuning kappa and bond alpha in real time."
+    text: "The Yuma Anti-Gaming Lab lets subnet teams stress-test incentives before mainnet launch. Compare honest baselines against colluding cartels, lagging weight copiers, and sybil floods while tuning kappa and bond alpha in real time."
   },
   {
     id: "05",
     img: path.join(MEDIA_DIR, "04-scale-sdk.jpg"),
-    text: "Finally, execute live Subtensor SCALE RPC calls straight from your browser, copy TypeScript SDK snippets, or run node cli tensorscope verify to validate both Finney and Testnet end to end. Fully open source under the MIT license."
+    text: "Finally, execute live Subtensor SCALE RPC calls in the browser, run 39 unit and randomized fuzz tests, or invoke node cli tensorscope verify for 10 of 10 live checks. Fully MIT open source on GitHub Pages."
   }
 ];
 
@@ -111,7 +111,7 @@ const clipPaths = [];
 for (const seg of segments) {
   const aiff = path.join(WORK_DIR, `seg_${seg.id}.aiff`);
   const mp4 = path.join(WORK_DIR, `seg_${seg.id}.mp4`);
-  execFileSync("say", ["-v", "Daniel", "-r", "180", "-o", aiff, seg.text]);
+  execFileSync("say", ["-v", "Samantha", "-r", "185", "-o", aiff, seg.text]);
   const durStr = execFileSync("ffprobe", [
     "-v", "error", "-show_entries", "format=duration",
     "-of", "default=noprint_wrappers=1:nokey=1", aiff

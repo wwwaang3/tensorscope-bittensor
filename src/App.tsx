@@ -140,7 +140,7 @@ export default function App() {
           <MetagraphTab network={network} initialMetagraphs={SNAP.metagraphs} />
         )}
         {tab === "yuma" && <YumaLabTab />}
-        {tab === "sdk" && <ScaleSdkTab network={network} />}
+        {tab === "sdk" && <ScaleSdkTab network={network} specVersion={activeSnap.specVersion} blockNumber={activeSnap.blockNumber} subnetCount={activeSnap.subnets.length} />}
       </main>
 
       <footer className="footer">

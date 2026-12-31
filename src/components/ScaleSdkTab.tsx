@@ -10,6 +10,9 @@ import {
 
 interface Props {
   network: BittensorNetwork;
+  specVersion: number;
+  blockNumber: number;
+  subnetCount: number;
 }
 
 type RpcPreset =
@@ -46,7 +49,7 @@ node cli/tensorscope.mjs metagraph 64 --network finney --top 10
 node cli/tensorscope.mjs amm 1 250 --network finney
 node cli/tensorscope.mjs yuma-audit --attack cartel --cartel-stake 0.55`;
 
-export default function ScaleSdkTab({ network }: Props) {
+export default function ScaleSdkTab({ network, specVersion, blockNumber, subnetCount }: Props) {
   const [preset, setPreset] = useState<RpcPreset>("dynamic_info");
   const [netuid, setNetuid] = useState("1");
   const [running, setRunning] = useState(false);
@@ -290,7 +293,15 @@ export default function ScaleSdkTab({ network }: Props) {
             </div>
             <div className="kv-row">
               <span className="kv-k">Runtime Parity Verified</span>
-              <span className="kv-v">node-subtensor specVersion 600</span>
+              <span className="kv-v">
+                node-subtensor spec {specVersion} · {subnetCount} SN · #{blockNumber.toLocaleString()}
+              </span>
+            </div>
+            <div className="kv-row">
+              <span className="kv-k">Bittensor Chain ID / SS58</span>
+              <span className="kv-v">
+                {network === "finney" ? "Finney · EVM Chain 964 · SS58-42" : "Testnet · SS58-42"}
+              </span>
             </div>
           </div>
         </div>
