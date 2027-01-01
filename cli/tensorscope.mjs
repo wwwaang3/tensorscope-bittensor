@@ -103,7 +103,7 @@ function parseNetuid(raw, fallback = 1) {
 }
 
 function printUsage() {
-  console.log(`TensorScope CLI — Zero-dependency Bittensor Subtensor SCALE SDK & Debugger
+  console.log(`TensorScope CLI — Zero Polkadot.js / Zero Python Bittensor Subtensor SCALE SDK & Debugger
 Usage:
   node cli/tensorscope.mjs subnets [--network finney|testnet] [--top 15] [--json]
   node cli/tensorscope.mjs metagraph <netuid> [--network finney|testnet] [--top 15] [--json]

@@ -1,6 +1,21 @@
-import { computeGini, computeHHI } from "./subtensor.js";
+import { computeGini, computeHHI, type BittensorNetwork, type MetagraphSnapshot } from "./subtensor.js";
 
-export type YumaPresetKey = "honest" | "cartel" | "copy" | "sybil";
+export type YumaPresetKey = "honest" | "cartel" | "copy" | "sybil" | "live";
+
+export interface LiveStakeYumaBundle {
+  config: YumaSimulationConfig;
+  network: BittensorNetwork;
+  netuid: number;
+  validatorCount: number;
+  displayedValidatorCount: number;
+  totalStakeTao: number;
+  cartelTopK: number;
+  maxCartelTopK: number;
+  topKStakeShare: number;
+  stakeGini: number;
+  stakeHhi: number;
+  topValidators: { uid: number; hotkey: string; stakeTao: number; stakeShare: number }[];
+}
 
 export interface YumaValidatorInput {
   id: string;
@@ -88,7 +103,7 @@ function weightedConsensusThreshold(
 }
 
 export function buildYumaPreset(
-  preset: YumaPresetKey,
+  preset: Exclude<YumaPresetKey, "live">,
   options: { kappa?: number; cartelStake?: number; bondAlpha?: number } = {}
 ): YumaSimulationConfig {
   const kappa = clampFinite(options.kappa, 0.5, 0.01, 1);
@@ -280,16 +295,20 @@ export function runYumaSimulation(config: YumaSimulationConfig): YumaSimulationR
   if (V === 0 || M === 0 || totalStake <= 0) {
     status = "DEGRADED";
     verdict = "Consensus inactive: empty validator/miner set or zero total positive stake.";
-  } else if (preset === "cartel" || preset === "sybil") {
+  } else if (preset === "cartel" || preset === "sybil" || preset === "live") {
+    const subject = preset === "live" ? "on-chain top-K stake" : "adversarial stake";
     if (attackerMinerShare < 0.001) {
       status = "IMMUNE";
-      verdict = `Attack neutralized: ${(cartelStake * 100).toFixed(0)}% adversarial stake sits below kappa=${kappa.toFixed(2)}, so consensus threshold clips malicious weight to 0.0%.`;
+      verdict =
+        cartelStake <= 0
+          ? `Baseline healthy: 0% ${subject} colluding; all active validators aligned with real subnet incentives.`
+          : `Attack neutralized: ${(cartelStake * 100).toFixed(1)}% ${subject} sits below kappa=${kappa.toFixed(2)}, so consensus threshold clips malicious weight to 0.0%.`;
     } else if (attackerMinerShare < 0.25) {
       status = "DEGRADED";
-      verdict = `Partial leak: attacker captured ${(attackerMinerShare * 100).toFixed(1)}% of emissions because adversarial stake nears kappa=${kappa.toFixed(2)}.`;
+      verdict = `Partial leak: attacker captured ${(attackerMinerShare * 100).toFixed(1)}% of emissions because ${(cartelStake * 100).toFixed(1)}% ${subject} nears kappa=${kappa.toFixed(2)}.`;
     } else {
       status = "BREACH";
-      verdict = `CONSENSUS BREACH: ${(cartelStake * 100).toFixed(0)}% cartel >= kappa=${kappa.toFixed(2)} captures ${(attackerMinerShare * 100).toFixed(1)}% of subnet emissions!`;
+      verdict = `CONSENSUS BREACH: ${(cartelStake * 100).toFixed(1)}% ${subject} >= kappa=${kappa.toFixed(2)} captures ${(attackerMinerShare * 100).toFixed(1)}% of subnet emissions!`;
     }
   } else if (preset === "copy") {
     const honestShare = 1 - attackerValidatorDivShare;
@@ -326,7 +345,113 @@ export function runYumaSimulation(config: YumaSimulationConfig): YumaSimulationR
   };
 }
 
-export const YUMA_PRESETS: { key: YumaPresetKey; label: string; desc: string }[] = [
+export function buildLiveStakeYumaConfig(
+  metagraph: Pick<MetagraphSnapshot, "network" | "netuid" | "neurons">,
+  options: { kappa?: number; bondAlpha?: number; cartelTopK?: number } = {}
+): LiveStakeYumaBundle {
+  const kappa = clampFinite(options.kappa, 0.5, 0.01, 1);
+  const bondAlpha = clampFinite(options.bondAlpha, 0.2, 0, 1);
+
+  const permitted = metagraph.neurons
+    .filter((n) => n.validatorPermit && Number.isFinite(n.totalStakeTao) && n.totalStakeTao > 0)
+    .sort((a, b) => b.totalStakeTao - a.totalStakeTao);
+
+  const rawStakes = permitted.map((v) => v.totalStakeTao);
+  const totalStakeTao = rawStakes.reduce((a, b) => a + b, 0);
+  const stakeGini = computeGini(rawStakes);
+  const stakeHhi = computeHHI(rawStakes);
+
+  // Extract top 5 real miners by incentive (or fallback distribution) plus 1 cartel-target UID
+  const realMiners = metagraph.neurons
+    .filter((n) => !n.validatorPermit && Number.isFinite(n.incentive) && n.incentive > 0)
+    .sort((a, b) => b.incentive - a.incentive)
+    .slice(0, 5);
+
+  const fallbackQuality = [0.36, 0.28, 0.20, 0.11, 0.05];
+  const baseQualities =
+    realMiners.length >= 2
+      ? normalizeRow(realMiners.map((m) => m.incentive))
+      : fallbackQuality;
+
+  const miners: YumaMinerInput[] = [
+    ...baseQualities.map((q, idx) => ({
+      id: realMiners[idx] ? `UID ${realMiners[idx].uid}` : `M${idx} · Miner`,
+      trueQuality: q,
+      tag: "honest" as const
+    })),
+    { id: "Cartel Target", trueQuality: 0, tag: "cartel-target" as const }
+  ];
+
+  const maxIndividual = Math.min(11, permitted.length);
+  const maxCartelTopK = Math.min(permitted.length, maxIndividual);
+  const requestedK = options.cartelTopK ?? Math.min(2, maxCartelTopK);
+  const cartelTopK = Math.max(0, Math.min(maxCartelTopK, Math.round(Number.isFinite(requestedK) ? requestedK : 0)));
+
+  const topSlice = permitted.slice(0, maxIndividual);
+  const tailSlice = permitted.slice(maxIndividual);
+  const tailStakeTao = tailSlice.reduce((a, v) => a + v.totalStakeTao, 0);
+
+  const honestBase = [...baseQualities, 0];
+  const attackWeights = [...baseQualities.map(() => 0), 1];
+
+  const validators: YumaValidatorInput[] = topSlice.map((v, idx) => {
+    const share = totalStakeTao > 0 ? v.totalStakeTao / totalStakeTao : 0;
+    const isAdversarial = idx < cartelTopK;
+    // Slight deterministic variation among honest validators reflecting independent scoring
+    const honestWeights = normalizeRow(
+      honestBase.map((w, j) => (j < baseQualities.length ? w * (1 + (((idx + j) % 3) - 1) * 0.04) : 0))
+    );
+    return {
+      id: `UID ${v.uid}${isAdversarial ? " · Cartel" : ""}`,
+      stake: share,
+      isAdversarial,
+      weights: isAdversarial ? attackWeights : honestWeights
+    };
+  });
+
+  if (tailStakeTao > 0 && totalStakeTao > 0) {
+    validators.push({
+      id: `Tail (${tailSlice.length} vals)`,
+      stake: tailStakeTao / totalStakeTao,
+      isAdversarial: false,
+      weights: normalizeRow(honestBase)
+    });
+  }
+
+  const topKStakeShare =
+    totalStakeTao > 0
+      ? permitted.slice(0, cartelTopK).reduce((a, v) => a + v.totalStakeTao, 0) / totalStakeTao
+      : 0;
+
+  return {
+    config: {
+      preset: "live",
+      kappa,
+      bondAlpha,
+      cartelStake: topKStakeShare,
+      validators,
+      miners
+    },
+    network: metagraph.network,
+    netuid: metagraph.netuid,
+    validatorCount: permitted.length,
+    displayedValidatorCount: validators.length,
+    totalStakeTao,
+    cartelTopK,
+    maxCartelTopK,
+    topKStakeShare,
+    stakeGini,
+    stakeHhi,
+    topValidators: topSlice.map((v) => ({
+      uid: v.uid,
+      hotkey: v.hotkey,
+      stakeTao: v.totalStakeTao,
+      stakeShare: totalStakeTao > 0 ? v.totalStakeTao / totalStakeTao : 0
+    }))
+  };
+}
+
+export const YUMA_PRESETS: { key: Exclude<YumaPresetKey, "live">; label: string; desc: string }[] = [
   { key: "honest", label: "Honest Baseline", desc: "Aligned validators scoring miners by true utility." },
   { key: "cartel", label: "Colluding Cartel", desc: "Adversarial stake voting 100% for a zero-utility UID." },
   { key: "copy", label: "Weight Copying", desc: "Free-riding validators echoing stale prior-epoch weights." },

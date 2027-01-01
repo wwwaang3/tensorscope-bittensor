@@ -5,7 +5,7 @@ import {
   fetchNeuronsLite
 } from "../dist-core/index.js";
 
-const outDir = path.resolve("src/data");
+const outDir = path.resolve("public");
 fs.mkdirSync(outDir, { recursive: true });
 
 console.log("Fetching live Finney Mainnet snapshot...");
@@ -56,6 +56,6 @@ const snapshot = {
   }
 };
 
-const outPath = path.join(outDir, "liveSnapshot.json");
-fs.writeFileSync(outPath, JSON.stringify(snapshot, null, 2));
+const outPath = path.join(outDir, "snapshot.json");
+fs.writeFileSync(outPath, JSON.stringify(snapshot));
 console.log(`Saved ${outPath} (${fs.statSync(outPath).size} bytes)`);

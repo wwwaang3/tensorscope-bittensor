@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm run build:core
+      - run: npm run build
+      - run: npm run test:offline
+      - name: Verify npm package exports & dry-run pack
+        run: |
+          npm pack --dry-run
+          node --input-type=module -e '
+            import pkg from "./package.json" with { type: "json" };
+            import * as sdk from "./dist-core/index.js";
+            if (!pkg.exports?.["."]?.import) throw new Error("Missing exports map");
+            if (typeof sdk.buildLiveStakeYumaConfig !== "function") throw new Error("Missing buildLiveStakeYumaConfig");
+            if (typeof sdk.decodeDynamicInfoVec !== "function") throw new Error("Missing decodeDynamicInfoVec");
+            console.log("ESM SDK export smoke check OK:", Object.keys(sdk).length, "exports");
+          '
+
+  live-rpc-probe:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - run: npm ci
+      - run: npm run verify

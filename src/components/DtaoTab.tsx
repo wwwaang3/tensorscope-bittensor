@@ -9,18 +9,26 @@ import {
 
 interface Props {
   snapshot: ChainSnapshot;
+  selectedNetuid?: number;
+  onSelectNetuid?: (netuid: number) => void;
 }
 
 type SortKey = "netuid" | "taoInTao" | "spotPriceTao" | "emissionSharePct" | "tempo";
 
-export default function DtaoTab({ snapshot }: Props) {
+export default function DtaoTab({ snapshot, selectedNetuid: propNetuid, onSelectNetuid }: Props) {
   const [search, setSearch] = useState("");
   const [sortKey, setSortKey] = useState<SortKey>("taoInTao");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
-  const [selectedNetuid, setSelectedNetuid] = useState<number>(() => {
+  const [localNetuid, setLocalNetuid] = useState<number>(() => {
+    if (propNetuid !== undefined && Number.isInteger(propNetuid) && propNetuid >= 0) return propNetuid;
     const sn1 = snapshot.subnets.find((s) => s.netuid === 1);
     return sn1 ? 1 : snapshot.subnets[0]?.netuid ?? 0;
   });
+  const selectedNetuid = propNetuid ?? localNetuid;
+  const setSelectedNetuid = (uid: number) => {
+    setLocalNetuid(uid);
+    onSelectNetuid?.(uid);
+  };
   const [direction, setDirection] = useState<"buy-alpha" | "sell-alpha">("buy-alpha");
   const [tradeAmount, setTradeAmount] = useState<number>(250);
 

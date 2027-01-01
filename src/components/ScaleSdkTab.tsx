@@ -300,7 +300,7 @@ export default function ScaleSdkTab({ network, specVersion, blockNumber, subnetC
             <div className="kv-row">
               <span className="kv-k">Security Hardening &amp; Suite</span>
               <span className="kv-v" style={{ color: "var(--accent)" }}>
-                68/68 PASS · Read-Only Guard
+                71/71 PASS · Read-Only Guard
               </span>
             </div>
             <div className="kv-row">

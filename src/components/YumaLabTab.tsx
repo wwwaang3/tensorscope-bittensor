@@ -1,21 +1,54 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   YUMA_PRESETS,
+  buildLiveStakeYumaConfig,
   buildYumaPreset,
+  formatTaoCompact,
   runYumaSimulation,
+  type MetagraphSnapshot,
   type YumaPresetKey
 } from "../core";
 
-export default function YumaLabTab() {
-  const [preset, setPreset] = useState<YumaPresetKey>("cartel");
+interface Props {
+  liveMetagraph: MetagraphSnapshot | null;
+  livePresetNonce: number;
+  fallbackMetagraphs: Record<string, MetagraphSnapshot>;
+  onSelectLiveMetagraph: (mg: MetagraphSnapshot) => void;
+}
+
+export default function YumaLabTab({
+  liveMetagraph,
+  livePresetNonce,
+  fallbackMetagraphs,
+  onSelectLiveMetagraph
+}: Props) {
+  const activeLiveMg =
+    liveMetagraph || fallbackMetagraphs["64"] || fallbackMetagraphs["1"] || Object.values(fallbackMetagraphs)[0] || null;
+
+  const [preset, setPreset] = useState<YumaPresetKey>(() => (livePresetNonce > 0 && activeLiveMg ? "live" : "cartel"));
   const [kappa, setKappa] = useState<number>(0.5);
   const [cartelStake, setCartelStake] = useState<number>(0.35);
+  const [cartelTopK, setCartelTopK] = useState<number>(2);
   const [bondAlpha, setBondAlpha] = useState<number>(0.2);
 
-  const sim = useMemo(
-    () => runYumaSimulation(buildYumaPreset(preset, { kappa, cartelStake, bondAlpha })),
-    [preset, kappa, cartelStake, bondAlpha]
-  );
+  useEffect(() => {
+    if (livePresetNonce > 0 && activeLiveMg) {
+      setPreset("live");
+    }
+  }, [livePresetNonce, activeLiveMg]);
+
+  const liveBundle = useMemo(() => {
+    if (!activeLiveMg) return null;
+    return buildLiveStakeYumaConfig(activeLiveMg, { kappa, bondAlpha, cartelTopK });
+  }, [activeLiveMg, kappa, bondAlpha, cartelTopK]);
+
+  const sim = useMemo(() => {
+    if (preset === "live" && liveBundle) {
+      return runYumaSimulation(liveBundle.config);
+    }
+    const safePreset = preset === "live" ? "cartel" : preset;
+    return runYumaSimulation(buildYumaPreset(safePreset, { kappa, cartelStake, bondAlpha }));
+  }, [preset, liveBundle, kappa, cartelStake, bondAlpha]);
 
   const bannerCls = sim.status.toLowerCase() as "immune" | "degraded" | "breach";
   const badgeCls =
@@ -27,6 +60,8 @@ export default function YumaLabTab() {
     ...sim.rawStakeWeighted,
     ...sim.miners.map((m) => m.trueQuality)
   );
+
+  const availableLiveSnapshots = Object.values(fallbackMetagraphs);
 
   return (
     <div>
@@ -41,13 +76,31 @@ export default function YumaLabTab() {
             <div className="p-desc">{p.desc}</div>
           </button>
         ))}
+        <button
+          className={`preset-btn ${preset === "live" ? "active" : ""}`}
+          disabled={!activeLiveMg}
+          onClick={() => activeLiveMg && setPreset("live")}
+        >
+          <div className="p-title" style={{ color: "var(--accent)" }}>
+            {activeLiveMg ? `Live SN${activeLiveMg.netuid} Stake` : "Live Stake (loading)"}
+          </div>
+          <div className="p-desc">
+            {activeLiveMg
+              ? `${activeLiveMg.network.toUpperCase()} · ${liveBundle?.validatorCount ?? 0} real vals (Gini ${(liveBundle?.stakeGini ?? 0).toFixed(2)})`
+              : "Syncing verified snapshot…"}
+          </div>
+        </button>
       </div>
 
       <div className={`banner ${bannerCls}`}>
         <div>
           <div style={{ fontWeight: 700, marginBottom: 2, display: "flex", alignItems: "center", gap: 8 }}>
             <span className={`badge ${badgeCls}`}>{sim.status}</span>
-            <span>Yuma Consensus 2 Security Audit Verdict</span>
+            <span>
+              {preset === "live" && activeLiveMg
+                ? `Live ${activeLiveMg.network.toUpperCase()} SN${activeLiveMg.netuid} Collusion Audit`
+                : "Yuma Consensus 2 Security Audit Verdict"}
+            </span>
           </div>
           <div style={{ fontSize: 12, color: "var(--text-primary)" }}>{sim.verdict}</div>
         </div>
@@ -129,7 +182,14 @@ export default function YumaLabTab() {
 
           <div className="card">
             <div className="card-head">
-              <div className="card-title">Validator Dividends &amp; Trust Table</div>
+              <div className="card-title">
+                Validator Dividends &amp; Trust Table
+                {preset === "live" && liveBundle && (
+                  <span className="badge badge-ok">
+                    {liveBundle.network.toUpperCase()} SN{liveBundle.netuid} · {formatTaoCompact(liveBundle.totalStakeTao)} α
+                  </span>
+                )}
+              </div>
               <span className="badge badge-sky">Bond EMA α = {bondAlpha.toFixed(2)}</span>
             </div>
             <div className="table-wrap">
@@ -195,23 +255,43 @@ export default function YumaLabTab() {
               />
             </div>
 
-            <div className="slider-row">
-              <div className="slider-label">
-                <span>Adversarial Stake Share</span>
-                <span className="mono" style={{ color: cartelStake >= kappa ? "var(--red)" : "var(--amber)", fontWeight: 700 }}>
-                  {(cartelStake * 100).toFixed(0)}%
-                </span>
+            {preset === "live" && liveBundle ? (
+              <div className="slider-row">
+                <div className="slider-label">
+                  <span>Colluding Top-K Validators</span>
+                  <span className="mono" style={{ color: liveBundle.topKStakeShare >= kappa ? "var(--red)" : "var(--amber)", fontWeight: 700 }}>
+                    Top {liveBundle.cartelTopK} ({(liveBundle.topKStakeShare * 100).toFixed(1)}%)
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  className="slider"
+                  min={0}
+                  max={Math.max(1, liveBundle.maxCartelTopK)}
+                  step={1}
+                  value={liveBundle.cartelTopK}
+                  onChange={(e) => setCartelTopK(Number(e.target.value))}
+                />
               </div>
-              <input
-                type="range"
-                className="slider"
-                min={0.05}
-                max={0.65}
-                step={0.01}
-                value={cartelStake}
-                onChange={(e) => setCartelStake(Number(e.target.value))}
-              />
-            </div>
+            ) : (
+              <div className="slider-row">
+                <div className="slider-label">
+                  <span>Adversarial Stake Share</span>
+                  <span className="mono" style={{ color: cartelStake >= kappa ? "var(--red)" : "var(--amber)", fontWeight: 700 }}>
+                    {(cartelStake * 100).toFixed(0)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  className="slider"
+                  min={0.05}
+                  max={0.65}
+                  step={0.01}
+                  value={cartelStake}
+                  onChange={(e) => setCartelStake(Number(e.target.value))}
+                />
+              </div>
+            )}
 
             <div className="slider-row">
               <div className="slider-label">
@@ -229,16 +309,54 @@ export default function YumaLabTab() {
               />
             </div>
 
-            <div className="pill-row" style={{ marginBottom: 12 }}>
-              <button className="btn" onClick={() => { setPreset("cartel"); setCartelStake(0.35); setKappa(0.5); }}>
-                Test 35% Cartel (Safe)
-              </button>
-              <button className="btn" onClick={() => { setPreset("cartel"); setCartelStake(0.55); setKappa(0.5); }}>
-                Test 55% Cartel (Breach)
-              </button>
-            </div>
+            {preset === "live" && liveBundle ? (
+              <div className="pill-row" style={{ marginBottom: 12 }}>
+                {[1, 2, 4].map((k) => (
+                  <button
+                    key={k}
+                    className={`btn ${liveBundle.cartelTopK === k ? "btn-primary" : ""}`}
+                    disabled={k > liveBundle.maxCartelTopK}
+                    onClick={() => setCartelTopK(k)}
+                  >
+                    Top-{k}
+                  </button>
+                ))}
+                {availableLiveSnapshots.map((mg) => (
+                  <button
+                    key={`${mg.network}-${mg.netuid}`}
+                    className="btn"
+                    onClick={() => onSelectLiveMetagraph(mg)}
+                  >
+                    Load SN{mg.netuid}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div className="pill-row" style={{ marginBottom: 12 }}>
+                <button className="btn" onClick={() => { setPreset("cartel"); setCartelStake(0.35); setKappa(0.5); }}>
+                  Test 35% Cartel (Safe)
+                </button>
+                <button className="btn" onClick={() => { setPreset("cartel"); setCartelStake(0.55); setKappa(0.5); }}>
+                  Test 55% Cartel (Breach)
+                </button>
+              </div>
+            )}
 
             <div className="kv-list">
+              {preset === "live" && liveBundle && (
+                <>
+                  <div className="kv-row">
+                    <span className="kv-k">On-Chain Stake Gini / HHI</span>
+                    <span className="kv-v">
+                      {liveBundle.stakeGini.toFixed(3)} / {liveBundle.stakeHhi.toFixed(3)}
+                    </span>
+                  </div>
+                  <div className="kv-row">
+                    <span className="kv-k">Active Permitted Validators</span>
+                    <span className="kv-v">{liveBundle.validatorCount}</span>
+                  </div>
+                </>
+              )}
               <div className="kv-row">
                 <span className="kv-k">Attacker Miner Capture</span>
                 <span className="kv-v" style={{ color: sim.attackerMinerShare > 0.01 ? "var(--red)" : "var(--accent)" }}>

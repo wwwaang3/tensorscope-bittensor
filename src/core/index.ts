@@ -46,9 +46,11 @@ export {
 
 export {
   buildYumaPreset,
+  buildLiveStakeYumaConfig,
   runYumaSimulation,
   YUMA_PRESETS,
   type YumaPresetKey,
+  type LiveStakeYumaBundle,
   type YumaValidatorInput,
   type YumaMinerInput,
   type YumaSimulationConfig,

@@ -3,8 +3,22 @@
   "version": "1.0.0",
   "private": false,
   "type": "module",
-  "description": "Zero-dependency Bittensor Subtensor SCALE SDK, live Finney/Testnet dTAO AMM & Metagraph/Axon debugger, deterministic Yuma Consensus anti-gaming lab, and developer CLI.",
+  "description": "Zero Polkadot.js / Zero Python Bittensor Subtensor SCALE SDK (@noble/hashes for SS58 blake2b), live Finney/Testnet dTAO AMM & Metagraph/Axon debugger, deterministic Yuma Consensus anti-gaming lab, and developer CLI.",
   "license": "MIT",
+  "main": "./dist-core/index.js",
+  "types": "./dist-core/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist-core/index.d.ts",
+      "import": "./dist-core/index.js"
+    }
+  },
+  "files": [
+    "dist-core",
+    "cli",
+    "README.md",
+    "LICENSE"
+  ],
   "bin": {
     "tensorscope": "./cli/tensorscope.mjs"
   },
@@ -14,6 +28,7 @@
     "build": "npm run build:core && vite build",
     "capture": "npm run build:core && node scripts/capture_snapshot.mjs",
     "test": "npm run build:core && node --test test/tensorscope.test.mjs",
+    "test:offline": "npm run build:core && OFFLINE_ONLY=1 node --test test/tensorscope.test.mjs",
     "verify": "npm run build:core && node cli/tensorscope.mjs verify"
   },
   "dependencies": {

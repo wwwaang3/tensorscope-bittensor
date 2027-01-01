@@ -25,6 +25,7 @@ import {
   taoToRao,
   formatTaoCompact,
   buildYumaPreset,
+  buildLiveStakeYumaConfig,
   runYumaSimulation,
   computeGini,
   computeHHI
@@ -403,7 +404,7 @@ test("dTAO AMM fuzz: 200 randomized pools preserve k-invariant, bounds, and slip
 });
 
 test("dTAO AMM live snapshot sweep across all non-root Finney subnets preserves k-invariant", () => {
-  const snap = JSON.parse(fs.readFileSync(new URL("../src/data/liveSnapshot.json", import.meta.url), "utf8"));
+  const snap = JSON.parse(fs.readFileSync(new URL("../public/snapshot.json", import.meta.url), "utf8"));
   const pools = snap.finney.subnets.filter((s) => s.netuid !== 0 && BigInt(s.taoInRao) > 0n && BigInt(s.alphaInRao) > 0n);
   assert.ok(pools.length >= 140, `Expected >=140 Finney pools in snapshot, got ${pools.length}`);
   for (const s of pools) {
@@ -674,7 +675,9 @@ test("Yuma degenerate zero-stake config produces finite zeroed outputs without N
   assert.ok(res.dividends.every((x) => Number.isFinite(x) && x === 0));
 });
 
-test("LIVE Finney Mainnet get_all_dynamic_info decodes with zero trailing bytes", async () => {
+const SKIP_LIVE = process.env.OFFLINE_ONLY === "1";
+
+test("LIVE Finney Mainnet get_all_dynamic_info decodes with zero trailing bytes", { skip: SKIP_LIVE }, async () => {
   const snap = await fetchAllDynamicInfo("finney");
   assert.equal(snap.parity.exact, true);
   assert.equal(snap.parity.trailingBytes, 0);
@@ -686,7 +689,7 @@ test("LIVE Finney Mainnet get_all_dynamic_info decodes with zero trailing bytes"
   assert.ok(Math.abs(sumPct - 100) < 0.05);
 });
 
-test("LIVE Finney lite.chain.opentensor.ai matches chain 964 & decodes with zero trailing bytes", async () => {
+test("LIVE Finney lite.chain.opentensor.ai matches chain 964 & decodes with zero trailing bytes", { skip: SKIP_LIVE }, async () => {
   const [chainIdRes, dynRes] = await Promise.all([
     rpcCall("https://lite.chain.opentensor.ai/", "eth_chainId", []),
     rpcCall("https://lite.chain.opentensor.ai/", "state_call", ["SubnetInfoRuntimeApi_get_all_dynamic_info", "0x"])
@@ -698,7 +701,7 @@ test("LIVE Finney lite.chain.opentensor.ai matches chain 964 & decodes with zero
   assert.ok(dec.subnets.length >= 140);
 });
 
-test("LIVE Bittensor Testnet get_all_dynamic_info decodes with zero trailing bytes", async () => {
+test("LIVE Bittensor Testnet get_all_dynamic_info decodes with zero trailing bytes", { skip: SKIP_LIVE }, async () => {
   const snap = await fetchAllDynamicInfo("testnet");
   assert.equal(snap.parity.exact, true);
   assert.equal(snap.parity.trailingBytes, 0);
@@ -706,7 +709,7 @@ test("LIVE Bittensor Testnet get_all_dynamic_info decodes with zero trailing byt
   assert.ok(snap.subnets.length >= 50);
 });
 
-test("LIVE Finney SN1 get_neurons_lite decodes with zero trailing bytes & valid SS58", async () => {
+test("LIVE Finney SN1 get_neurons_lite decodes with zero trailing bytes & valid SS58", { skip: SKIP_LIVE }, async () => {
   const mg = await fetchNeuronsLite(1, "finney");
   assert.equal(mg.parity.exact, true);
   assert.equal(mg.parity.trailingBytes, 0);
@@ -718,7 +721,7 @@ test("LIVE Finney SN1 get_neurons_lite decodes with zero trailing bytes & valid 
   }
 });
 
-test("LIVE Finney owner key SS58 decodes cleanly", async () => {
+test("LIVE Finney owner key SS58 decodes cleanly", { skip: SKIP_LIVE }, async () => {
   const snap = await fetchAllDynamicInfo("finney");
   const sn1 = snap.subnets.find((s) => s.netuid === 1);
   assert.ok(sn1);
@@ -1291,4 +1294,60 @@ test("ADV Subtensor rpcCall handles RPC error envelope without retrying", async 
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+test("Package exports map resolves dist-core ESM entry and TypeScript declarations", () => {
+  const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  assert.equal(pkg.main, "./dist-core/index.js");
+  assert.equal(pkg.types, "./dist-core/index.d.ts");
+  assert.equal(pkg.exports?.["."]?.import, "./dist-core/index.js");
+  assert.equal(pkg.exports?.["."]?.types, "./dist-core/index.d.ts");
+  assert.ok(Array.isArray(pkg.files) && pkg.files.includes("dist-core") && pkg.files.includes("cli"));
+  assert.ok(fs.existsSync(new URL("../dist-core/index.js", import.meta.url)));
+  assert.ok(fs.existsSync(new URL("../dist-core/index.d.ts", import.meta.url)));
+});
+
+test("buildLiveStakeYumaConfig converts real SN1/SN64 metagraph validator stakes cleanly", () => {
+  const snap = JSON.parse(fs.readFileSync(new URL("../public/snapshot.json", import.meta.url), "utf8"));
+  for (const key of Object.keys(snap.metagraphs)) {
+    const mg = snap.metagraphs[key];
+    assert.equal(mg.network, "finney", `snapshot metagraph ${key} must be tagged finney`);
+
+    const base = buildLiveStakeYumaConfig(mg, { kappa: 0.5, cartelTopK: 0 });
+    assert.ok(base.validatorCount > 0);
+    const sumStake = base.config.validators.reduce((a, v) => a + v.stake, 0);
+    assert.ok(Math.abs(sumStake - 1) < 1e-9, `SN${mg.netuid} normalized stakes must sum to 1`);
+    const sim0 = runYumaSimulation(base.config);
+    assert.equal(sim0.status, "IMMUNE");
+    assert.equal(sim0.attackerMinerShare, 0);
+
+    let prevShare = 0;
+    let sawBreachOrMax = false;
+    for (let k = 1; k <= base.maxCartelTopK; k++) {
+      const b = buildLiveStakeYumaConfig(mg, { kappa: 0.5, cartelTopK: k });
+      assert.ok(b.topKStakeShare >= prevShare - 1e-12);
+      prevShare = b.topKStakeShare;
+      const simK = runYumaSimulation(b.config);
+      assert.ok(Number.isFinite(simK.clippingRatio) && Number.isFinite(simK.attackerMinerShare));
+      if (b.topKStakeShare >= 0.5) {
+        assert.equal(simK.status, "BREACH");
+        sawBreachOrMax = true;
+      }
+    }
+    if (prevShare >= 0.5) assert.equal(sawBreachOrMax, true);
+  }
+});
+
+test("buildLiveStakeYumaConfig handles empty or zero-stake metagraph gracefully", () => {
+  const bundle = buildLiveStakeYumaConfig({
+    network: "testnet",
+    netuid: 99,
+    neurons: []
+  });
+  assert.equal(bundle.validatorCount, 0);
+  assert.equal(bundle.topKStakeShare, 0);
+  const sim = runYumaSimulation(bundle.config);
+  assert.equal(sim.status, "DEGRADED");
+  assert.equal(Number.isFinite(sim.clippingRatio), true);
+  assert.equal(Number.isFinite(sim.minerGini), true);
 });
