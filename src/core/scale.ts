@@ -1,15 +1,24 @@
+const MAX_HEX_CHARS = 64 * 1024 * 1024; // 32 MiB decoded payload ceiling
+const MAX_VEC_LENGTH = 1_000_000;
+const HEX_RE = /^[0-9a-fA-F]*$/;
+
 export function hexToBytes(hex: string): Uint8Array {
+  if (typeof hex !== "string") {
+    throw new Error(`Invalid hex input type: ${typeof hex}`);
+  }
   const clean = hex.startsWith("0x") || hex.startsWith("0X") ? hex.slice(2) : hex;
+  if (clean.length > MAX_HEX_CHARS) {
+    throw new Error(`Hex payload exceeds maximum length: ${clean.length}`);
+  }
   if (clean.length % 2 !== 0) {
     throw new Error(`Invalid hex string length: ${clean.length}`);
   }
+  if (!HEX_RE.test(clean)) {
+    throw new Error("Invalid hex byte character in payload");
+  }
   const out = new Uint8Array(clean.length / 2);
   for (let i = 0; i < out.length; i++) {
-    const byte = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
-    if (Number.isNaN(byte)) {
-      throw new Error(`Invalid hex byte at index ${i * 2}`);
-    }
-    out[i] = byte;
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
   }
   return out;
 }
@@ -32,6 +41,9 @@ export function encodeU16LE(value: number): string {
 }
 
 export function encodeCompact(value: number | bigint): Uint8Array {
+  if (typeof value === "number" && (!Number.isInteger(value) || !Number.isSafeInteger(value))) {
+    throw new Error(`Compact integer must be a safe integer or bigint: ${value}`);
+  }
   const v = BigInt(value);
   if (v < 0n) throw new Error(`Compact integer cannot be negative: ${v}`);
   if (v <= 63n) {
@@ -70,7 +82,13 @@ export class ScaleReader {
   public offset: number;
 
   constructor(input: Uint8Array | string) {
-    this.bytes = typeof input === "string" ? hexToBytes(input) : input;
+    if (typeof input === "string") {
+      this.bytes = hexToBytes(input);
+    } else if (input instanceof Uint8Array) {
+      this.bytes = input;
+    } else {
+      throw new Error(`ScaleReader expects Uint8Array or hex string, got ${typeof input}`);
+    }
     this.offset = 0;
   }
 
@@ -79,7 +97,10 @@ export class ScaleReader {
   }
 
   private ensure(n: number): void {
-    if (this.offset + n > this.bytes.length) {
+    if (!Number.isSafeInteger(n) || n < 0) {
+      throw new Error(`Invalid SCALE read length: ${n}`);
+    }
+    if (n > this.bytes.length - this.offset) {
       throw new Error(
         `SCALE EOF: need ${n} byte(s) at offset ${this.offset}, length ${this.bytes.length}`
       );
@@ -167,23 +188,39 @@ export class ScaleReader {
     if (mode === 1) {
       this.ensure(1);
       const b1 = this.bytes[this.offset++];
-      return BigInt(((first | (b1 << 8)) >>> 2));
+      const val = (first | (b1 << 8)) >>> 2;
+      if (val < 64) {
+        throw new Error(`Non-canonical SCALE compact mode-1 value ${val} at offset ${this.offset - 2}`);
+      }
+      return BigInt(val);
     }
     if (mode === 2) {
       this.ensure(3);
       const b1 = this.bytes[this.offset++];
       const b2 = this.bytes[this.offset++];
       const b3 = this.bytes[this.offset++];
-      const combined = ((first | (b1 << 8) | (b2 << 16) | (b3 << 24)) >>> 2);
+      const combined = (first | (b1 << 8) | (b2 << 16) | (b3 << 24)) >>> 2;
+      if (combined < 16384) {
+        throw new Error(
+          `Non-canonical SCALE compact mode-2 value ${combined} at offset ${this.offset - 4}`
+        );
+      }
       return BigInt(combined);
     }
     const len = (first >> 2) + 4;
     this.ensure(len);
+    const msb = this.bytes[this.offset + len - 1];
+    if (len > 4 && msb === 0) {
+      throw new Error(`Non-canonical SCALE compact mode-3 trailing zero byte at offset ${this.offset - 1}`);
+    }
     let val = 0n;
     for (let i = len - 1; i >= 0; i--) {
       val = (val << 8n) | BigInt(this.bytes[this.offset + i]);
     }
     this.offset += len;
+    if (val < 1073741824n) {
+      throw new Error(`Non-canonical SCALE compact mode-3 value ${val} at offset ${this.offset - len - 1}`);
+    }
     return val;
   }
 
@@ -197,6 +234,9 @@ export class ScaleReader {
 
   readBytesVec(): Uint8Array {
     const len = this.readCompactNumber();
+    if (len > MAX_VEC_LENGTH) {
+      throw new Error(`SCALE byte vector exceeds max length: ${len}`);
+    }
     return this.readFixedBytes(len);
   }
 
@@ -206,9 +246,21 @@ export class ScaleReader {
 
   readCompactU8VecString(): string {
     const len = this.readCompactNumber();
+    if (len > MAX_VEC_LENGTH) {
+      throw new Error(`SCALE Compact<u8> vector exceeds max length: ${len}`);
+    }
+    if (len > this.remaining) {
+      throw new Error(
+        `SCALE EOF: need ${len} Compact<u8> element(s) at offset ${this.offset}, remaining ${this.remaining}`
+      );
+    }
     const out = new Uint8Array(len);
     for (let i = 0; i < len; i++) {
-      out[i] = this.readCompactNumber() & 0xff;
+      const b = this.readCompactNumber();
+      if (b > 0xff) {
+        throw new Error(`SCALE Compact<u8> value out of range: ${b}`);
+      }
+      out[i] = b;
     }
     return utf8Decoder.decode(out);
   }
@@ -220,8 +272,19 @@ export class ScaleReader {
     throw new Error(`Invalid SCALE Option tag 0x${tag.toString(16)} at offset ${this.offset - 1}`);
   }
 
-  readVec<T>(readItem: (r: ScaleReader) => T): T[] {
+  readVec<T>(readItem: (r: ScaleReader) => T, minItemBytes = 1): T[] {
     const len = this.readCompactNumber();
+    if (len > MAX_VEC_LENGTH) {
+      throw new Error(`SCALE vector exceeds max length: ${len}`);
+    }
+    if (!Number.isSafeInteger(minItemBytes) || minItemBytes < 0) {
+      throw new Error(`Invalid minItemBytes: ${minItemBytes}`);
+    }
+    if (minItemBytes > 0 && len > Math.floor(this.remaining / minItemBytes)) {
+      throw new Error(
+        `SCALE EOF: need at least ${len * minItemBytes} byte(s) for Vec of length ${len}, remaining ${this.remaining}`
+      );
+    }
     const out: T[] = [];
     for (let i = 0; i < len; i++) {
       out.push(readItem(this));

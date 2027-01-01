@@ -48,10 +48,16 @@ export interface YumaSimulationResult {
   miners: YumaMinerInput[];
 }
 
+function clampFinite(val: number | undefined, fallback: number, min: number, max: number): number {
+  if (val === undefined || !Number.isFinite(val)) return fallback;
+  return Math.min(max, Math.max(min, val));
+}
+
 function normalizeRow(arr: number[]): number[] {
-  const s = arr.reduce((a, b) => a + Math.max(0, b), 0);
-  if (s === 0) return arr.map(() => 0);
-  return arr.map((x) => Math.max(0, x) / s);
+  const clean = arr.map((x) => (Number.isFinite(x) && x > 0 ? x : 0));
+  const s = clean.reduce((a, b) => a + b, 0);
+  if (!Number.isFinite(s) || s <= 0) return clean.map(() => 0);
+  return clean.map((x) => x / s);
 }
 
 /**
@@ -63,16 +69,20 @@ function weightedConsensusThreshold(
   columnWeights: number[],
   kappa: number
 ): number {
-  const totalStake = stakes.reduce((a, b) => a + b, 0);
-  if (totalStake <= 0) return 0;
+  const cleanKappa = clampFinite(kappa, 0.5, 0.01, 1);
+  const totalStake = stakes.reduce((a, b) => a + (Number.isFinite(b) && b > 0 ? b : 0), 0);
+  if (!Number.isFinite(totalStake) || totalStake <= 0) return 0;
   const pairs = stakes
-    .map((s, idx) => ({ stake: s / totalStake, weight: columnWeights[idx] }))
+    .map((s, idx) => ({
+      stake: (Number.isFinite(s) && s > 0 ? s : 0) / totalStake,
+      weight: Number.isFinite(columnWeights[idx]) && columnWeights[idx] > 0 ? columnWeights[idx] : 0
+    }))
     .sort((a, b) => b.weight - a.weight);
 
   let cumulative = 0;
   for (const p of pairs) {
     cumulative += p.stake;
-    if (cumulative >= kappa) return p.weight;
+    if (cumulative + 1e-12 >= cleanKappa) return p.weight;
   }
   return 0;
 }
@@ -81,9 +91,9 @@ export function buildYumaPreset(
   preset: YumaPresetKey,
   options: { kappa?: number; cartelStake?: number; bondAlpha?: number } = {}
 ): YumaSimulationConfig {
-  const kappa = options.kappa ?? 0.5;
-  const bondAlpha = options.bondAlpha ?? 0.2;
-  const cartelStake = Math.min(0.65, Math.max(0.05, options.cartelStake ?? 0.35));
+  const kappa = clampFinite(options.kappa, 0.5, 0.01, 1);
+  const bondAlpha = clampFinite(options.bondAlpha, 0.2, 0, 1);
+  const cartelStake = clampFinite(options.cartelStake, 0.35, 0.05, 0.65);
 
   if (preset === "honest") {
     const miners: YumaMinerInput[] = [
@@ -146,6 +156,10 @@ export function buildYumaPreset(
     return { preset, kappa, bondAlpha, cartelStake, validators, miners };
   }
 
+  if (preset !== "sybil") {
+    throw new Error(`Unknown Yuma preset: ${String(preset)}`);
+  }
+
   // sybil: spam clones trying to siphon emission via uniform low-quality UIDs
   const miners: YumaMinerInput[] = [
     { id: "M0 · Top", trueQuality: 0.48, tag: "honest" },
@@ -166,15 +180,23 @@ export function buildYumaPreset(
 }
 
 export function runYumaSimulation(config: YumaSimulationConfig): YumaSimulationResult {
-  const { validators, miners, kappa, bondAlpha, cartelStake, preset } = config;
+  const { validators, miners, preset } = config;
+  const kappa = clampFinite(config.kappa, 0.5, 0.01, 1);
+  const bondAlpha = clampFinite(config.bondAlpha, 0.2, 0, 1);
+  const cartelStake = clampFinite(config.cartelStake, 0, 0, 1);
   const V = validators.length;
   const M = miners.length;
 
-  const totalStake = validators.reduce((a, v) => a + v.stake, 0);
-  const stakes = validators.map((v) => (totalStake > 0 ? v.stake / totalStake : 0));
+  const cleanStakes = validators.map((v) =>
+    Number.isFinite(v.stake) && v.stake > 0 ? v.stake : 0
+  );
+  const totalStake = cleanStakes.reduce((a, s) => a + s, 0);
+  const stakes = cleanStakes.map((s) => (totalStake > 0 ? s / totalStake : 0));
 
-  // Normalize weights rows
-  const normW = validators.map((v) => normalizeRow(v.weights));
+  // Pad/truncate and normalize weight rows against M miners
+  const normW = validators.map((v) =>
+    normalizeRow(Array.from({ length: M }, (_, j) => v.weights?.[j] ?? 0))
+  );
 
   // Consensus threshold C_j per miner
   const consensusThreshold: number[] = [];
@@ -224,7 +246,9 @@ export function runYumaSimulation(config: YumaSimulationConfig): YumaSimulationR
     const colRaw = stakes.map((s, i) => s * clippedWeights[i][j]);
     const colNorm = normalizeRow(colRaw);
     for (let i = 0; i < V; i++) {
-      const prev = validators[i].prevBonds?.[j] ?? colNorm[i];
+      const rawPrev = validators[i].prevBonds?.[j];
+      const prev =
+        rawPrev !== undefined && Number.isFinite(rawPrev) && rawPrev >= 0 ? rawPrev : colNorm[i];
       bonds[i][j] = bondAlpha * colNorm[i] + (1 - bondAlpha) * prev;
     }
   }
@@ -233,14 +257,14 @@ export function runYumaSimulation(config: YumaSimulationConfig): YumaSimulationR
   const rawDividends = Array(V).fill(0);
   for (let j = 0; j < M; j++) {
     const colSum = bonds.reduce((acc, row) => acc + row[j], 0);
-    if (colSum === 0) continue;
+    if (!Number.isFinite(colSum) || colSum <= 0) continue;
     for (let i = 0; i < V; i++) {
       rawDividends[i] += (bonds[i][j] / colSum) * incentives[j];
     }
   }
   const dividends = normalizeRow(rawDividends);
 
-  const clippingRatio = rawMass > 0 ? Math.max(0, 1 - clippedMass / rawMass) : 0;
+  const clippingRatio = rawMass > 0 ? Math.max(0, Math.min(1, 1 - clippedMass / rawMass)) : 0;
   const attackerMinerShare = miners.reduce(
     (acc, m, j) => (m.tag !== "honest" ? acc + incentives[j] : acc),
     0
@@ -253,7 +277,10 @@ export function runYumaSimulation(config: YumaSimulationConfig): YumaSimulationR
   let status: "IMMUNE" | "DEGRADED" | "BREACH" = "IMMUNE";
   let verdict = "All validators aligned with ground-truth utility; minimal weight clipping.";
 
-  if (preset === "cartel" || preset === "sybil") {
+  if (V === 0 || M === 0 || totalStake <= 0) {
+    status = "DEGRADED";
+    verdict = "Consensus inactive: empty validator/miner set or zero total positive stake.";
+  } else if (preset === "cartel" || preset === "sybil") {
     if (attackerMinerShare < 0.001) {
       status = "IMMUNE";
       verdict = `Attack neutralized: ${(cartelStake * 100).toFixed(0)}% adversarial stake sits below kappa=${kappa.toFixed(2)}, so consensus threshold clips malicious weight to 0.0%.`;

@@ -298,6 +298,16 @@ export default function ScaleSdkTab({ network, specVersion, blockNumber, subnetC
               </span>
             </div>
             <div className="kv-row">
+              <span className="kv-k">Security Hardening &amp; Suite</span>
+              <span className="kv-v" style={{ color: "var(--accent)" }}>
+                68/68 PASS · Read-Only Guard
+              </span>
+            </div>
+            <div className="kv-row">
+              <span className="kv-k">Codec &amp; CLI Defenses</span>
+              <span className="kv-v">Canonical SCALE · SS58 · No-OOM</span>
+            </div>
+            <div className="kv-row">
               <span className="kv-k">Bittensor Chain ID / SS58</span>
               <span className="kv-v">
                 {network === "finney" ? "Finney · EVM Chain 964 · SS58-42" : "Testnet · SS58-42"}

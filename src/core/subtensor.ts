@@ -116,8 +116,9 @@ export function raoToTao(rao: bigint | string): number {
 }
 
 export function formatIP(ipRaw: bigint, ipType: number): { ip: string; isPublic: boolean } {
-  if (ipRaw === 0n) return { ip: "0.0.0.0", isPublic: false };
+  if (ipRaw <= 0n) return { ip: "0.0.0.0", isPublic: false };
   if (ipType === 4) {
+    if (ipRaw > 0xffffffffn) return { ip: "invalid-ipv4", isPublic: false };
     const o1 = Number((ipRaw >> 24n) & 0xffn);
     const o2 = Number((ipRaw >> 16n) & 0xffn);
     const o3 = Number((ipRaw >> 8n) & 0xffn);
@@ -125,9 +126,12 @@ export function formatIP(ipRaw: bigint, ipType: number): { ip: string; isPublic:
     const isPrivate =
       o1 === 0 ||
       o1 === 10 ||
+      (o1 === 100 && o2 >= 64 && o2 <= 127) ||
       o1 === 127 ||
+      (o1 === 169 && o2 === 254) ||
       (o1 === 172 && o2 >= 16 && o2 <= 31) ||
-      (o1 === 192 && o2 === 168);
+      (o1 === 192 && o2 === 168) ||
+      o1 >= 224;
     return { ip: `${o1}.${o2}.${o3}.${o4}`, isPublic: !isPrivate };
   }
   if (ipType === 6) {
@@ -135,9 +139,50 @@ export function formatIP(ipRaw: bigint, ipType: number): { ip: string; isPublic:
     for (let i = 7; i >= 0; i--) {
       groups.push(((ipRaw >> BigInt(i * 16)) & 0xffffn).toString(16));
     }
-    return { ip: groups.join(":"), isPublic: ipRaw !== 1n };
+    const isLoopback = ipRaw === 1n;
+    const isLinkLocal = ipRaw >> 118n === 0x3fan; // fe80::/10
+    const isUla = ipRaw >> 121n === 0x7en; // fc00::/7
+    const isMulticast = ipRaw >> 120n === 0xffn; // ff00::/8
+    return { ip: groups.join(":"), isPublic: !(isLoopback || isLinkLocal || isUla || isMulticast) };
   }
   return { ip: ipRaw.toString(16), isPublic: false };
+}
+
+function normalizeHexInput(hex: string): string {
+  if (typeof hex !== "string") {
+    throw new Error(`Expected hex string payload, got ${typeof hex}`);
+  }
+  return hex.startsWith("0x") || hex.startsWith("0X") ? `0x${hex.slice(2)}` : `0x${hex}`;
+}
+
+const HEX_BLOCK_RE = /^0x[0-9a-fA-F]+$/;
+const BLOCKED_WRITE_RPC_PREFIXES = ["author_submit", "eth_send", "personal_", "wallet_", "system_addReservedPeer", "system_removeReservedPeer"];
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+
+function validateRpcEndpoint(endpoint: string): URL {
+  if (typeof endpoint !== "string" || !endpoint.trim()) {
+    throw new Error("RPC endpoint must be a non-empty URL string");
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(endpoint);
+  } catch {
+    throw new Error(`Invalid RPC endpoint URL: ${endpoint}`);
+  }
+  if (parsed.protocol === "https:") return parsed;
+  if (parsed.protocol === "http:" && LOOPBACK_HOSTS.has(parsed.hostname)) return parsed;
+  throw new Error(`Insecure or unsupported RPC URL protocol: ${parsed.protocol} (${parsed.hostname})`);
+}
+
+function validateReadOnlyRpcMethod(method: string): void {
+  if (typeof method !== "string" || !method.trim()) {
+    throw new Error("RPC method must be a non-empty string");
+  }
+  for (const prefix of BLOCKED_WRITE_RPC_PREFIXES) {
+    if (method.startsWith(prefix)) {
+      throw new Error(`Write/mutating RPC method blocked by read-only guard: ${method}`);
+    }
+  }
 }
 
 function readSubnetIdentityV3(r: ScaleReader): SubnetIdentityV3 {
@@ -233,12 +278,12 @@ export function decodeDynamicInfoVec(hex: string): {
 } {
   // Attempt Vec<Option<DynamicInfo>> first (standard opentensor/subtensor return signature),
   // falling back only if the exact wire format is Vec<DynamicInfo> with zero trailing bytes.
-  const cleanHex = hex.startsWith("0x") ? hex : `0x${hex}`;
+  const cleanHex = normalizeHexInput(hex);
   let firstErr: unknown = null;
 
   try {
     const r = new ScaleReader(cleanHex);
-    const items = r.readVec((rd) => rd.readOption(readOneDynamicInfo));
+    const items = r.readVec((rd) => rd.readOption(readOneDynamicInfo), 1);
     r.assertConsumed();
     const subnets = finalizeEmissionShares(
       items.filter((x): x is DynamicSubnetInfo => x !== null)
@@ -260,7 +305,7 @@ export function decodeDynamicInfoVec(hex: string): {
 
   try {
     const r = new ScaleReader(cleanHex);
-    const items = r.readVec(readOneDynamicInfo);
+    const items = r.readVec(readOneDynamicInfo, 64);
     r.assertConsumed();
     return {
       subnets: finalizeEmissionShares(items),
@@ -284,7 +329,7 @@ export function decodeNeuronsLiteVec(hex: string): {
   neurons: NeuronLite[];
   parity: DecodeParity;
 } {
-  const cleanHex = hex.startsWith("0x") ? hex : `0x${hex}`;
+  const cleanHex = normalizeHexInput(hex);
   const r = new ScaleReader(cleanHex);
   const neurons = r.readVec((rd): NeuronLite => {
     const hotkey = encodeSS58(rd.readFixedBytes(32), 42);
@@ -311,6 +356,11 @@ export function decodeNeuronsLiteVec(hex: string): {
     const prFmt = formatIP(prIpRaw, prIpType);
 
     const stakeVecLen = rd.readCompactNumber();
+    if (stakeVecLen > Math.floor(rd.remaining / 33)) {
+      throw new Error(
+        `SCALE EOF: stake vector length ${stakeVecLen} exceeds remaining ${rd.remaining} bytes`
+      );
+    }
     let totalStake = 0n;
     for (let i = 0; i < stakeVecLen; i++) {
       rd.readFixedBytes(32); // nominator coldkey
@@ -369,7 +419,7 @@ export function decodeNeuronsLiteVec(hex: string): {
       validatorPermit,
       pruningScore
     };
-  });
+  }, 64);
   r.assertConsumed();
   return {
     neurons,
@@ -384,6 +434,13 @@ export function decodeNeuronsLiteVec(hex: string): {
   };
 }
 
+function resolveNetworkEndpoint(network: BittensorNetwork): string {
+  if (!Object.hasOwn(RPC_ENDPOINTS, network)) {
+    throw new Error(`Unsupported Bittensor network: ${String(network)}`);
+  }
+  return RPC_ENDPOINTS[network];
+}
+
 export async function rpcCall<T = unknown>(
   endpoint: string,
   method: string,
@@ -391,31 +448,56 @@ export async function rpcCall<T = unknown>(
   timeoutMs = 20000,
   retries = 2
 ): Promise<{ result: T; latencyMs: number }> {
+  const url = validateRpcEndpoint(endpoint);
+  validateReadOnlyRpcMethod(method);
+  if (!Array.isArray(params)) {
+    throw new Error("RPC params must be an array");
+  }
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 120_000) {
+    throw new Error(`RPC timeoutMs out of range (1..120000): ${timeoutMs}`);
+  }
+  if (!Number.isInteger(retries) || retries < 0 || retries > 5) {
+    throw new Error(`RPC retries out of range (0..5): ${retries}`);
+  }
+
   let lastErr: unknown;
   for (let attempt = 0; attempt <= retries; attempt++) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     const t0 = performance.now();
+    let nonRetryable = false;
     try {
-      const res = await fetch(endpoint, {
+      const res = await fetch(url.toString(), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id: 1, jsonrpc: "2.0", method, params }),
         signal: controller.signal
       });
       if (!res.ok) {
-        throw new Error(`RPC HTTP ${res.status} from ${endpoint}`);
+        if (res.status >= 400 && res.status < 500 && res.status !== 429) {
+          nonRetryable = true;
+        }
+        throw new Error(`RPC HTTP ${res.status} from ${url.origin}`);
       }
-      const json = (await res.json()) as { result?: T; error?: { message: string; code: number } };
-      if (json.error) {
-        throw new Error(`RPC error ${json.error.code}: ${json.error.message}`);
+      const json: unknown = await res.json();
+      if (!json || typeof json !== "object" || Array.isArray(json)) {
+        throw new Error(`Malformed JSON-RPC response from ${url.origin}`);
       }
-      return { result: json.result as T, latencyMs: Math.round(performance.now() - t0) };
+      const envelope = json as { result?: T; error?: { message?: string; code?: number } };
+      if (envelope.error) {
+        nonRetryable = true;
+        throw new Error(`RPC error ${envelope.error.code ?? -1}: ${envelope.error.message ?? "unknown"}`);
+      }
+      if (!("result" in envelope)) {
+        throw new Error(`JSON-RPC response missing result field from ${url.origin}`);
+      }
+      return { result: envelope.result as T, latencyMs: Math.round(performance.now() - t0) };
     } catch (err) {
       lastErr = err;
-      if (attempt < retries) {
-        await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+      if (nonRetryable || attempt >= retries) {
+        break;
       }
+      await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
     } finally {
       clearTimeout(timer);
     }
@@ -437,25 +519,40 @@ export interface ChainSnapshot {
 }
 
 export async function fetchAllDynamicInfo(network: BittensorNetwork = "finney"): Promise<ChainSnapshot> {
-  const endpoint = RPC_ENDPOINTS[network];
+  const endpoint = resolveNetworkEndpoint(network);
   const [headerRes, verRes, dynRes] = await Promise.all([
     rpcCall<{ number: string }>(endpoint, "chain_getHeader", []),
     rpcCall<{ specVersion: number; implName: string }>(endpoint, "state_getRuntimeVersion", []),
     rpcCall<string>(endpoint, "state_call", ["SubnetInfoRuntimeApi_get_all_dynamic_info", "0x"])
   ]);
-  const blockNumber = parseInt(headerRes.result.number, 16);
-  const decoded = decodeDynamicInfoVec(dynRes.result);
+  const blockHex = headerRes.result?.number;
+  if (typeof blockHex !== "string" || !HEX_BLOCK_RE.test(blockHex)) {
+    throw new Error(`Invalid block number hex from ${endpoint}: ${String(blockHex)}`);
+  }
+  const blockNumber = parseInt(blockHex, 16);
+  if (!Number.isSafeInteger(blockNumber) || blockNumber < 0) {
+    throw new Error(`Block number out of safe integer range: ${blockHex}`);
+  }
+  const specVersion = verRes.result?.specVersion;
+  if (typeof specVersion !== "number" || !Number.isInteger(specVersion) || specVersion < 0) {
+    throw new Error(`Invalid runtime specVersion from ${endpoint}: ${String(specVersion)}`);
+  }
+  const dynHex = dynRes.result;
+  if (typeof dynHex !== "string") {
+    throw new Error(`Invalid dynamic info hex payload from ${endpoint}`);
+  }
+  const decoded = decodeDynamicInfoVec(dynHex);
   return {
     network,
     endpoint,
     fetchedAt: new Date().toISOString(),
     blockNumber,
-    specVersion: verRes.result.specVersion,
-    implName: verRes.result.implName,
+    specVersion,
+    implName: typeof verRes.result?.implName === "string" ? verRes.result.implName : "unknown",
     latencyMs: Math.max(headerRes.latencyMs, verRes.latencyMs, dynRes.latencyMs),
     subnets: decoded.subnets,
     parity: decoded.parity,
-    rawHexPreview: dynRes.result.slice(0, 128)
+    rawHexPreview: dynHex.slice(0, 128)
   };
 }
 
@@ -480,39 +577,44 @@ export interface MetagraphSnapshot {
 }
 
 export function computeGini(values: number[]): number {
-  const clean = values.filter((v) => v >= 0 && Number.isFinite(v)).sort((a, b) => a - b);
+  const clean = values.filter((v) => Number.isFinite(v) && v >= 0).sort((a, b) => a - b);
   const n = clean.length;
   if (n === 0) return 0;
   const sum = clean.reduce((a, b) => a + b, 0);
-  if (sum === 0) return 0;
+  if (!Number.isFinite(sum) || sum <= 0) return 0;
   let weighted = 0;
   for (let i = 0; i < n; i++) {
     weighted += (i + 1) * clean[i];
   }
-  return (2 * weighted) / (n * sum) - (n + 1) / n;
+  const g = (2 * weighted) / (n * sum) - (n + 1) / n;
+  return Number.isFinite(g) ? Math.max(0, Math.min(1, g)) : 0;
 }
 
 export function computeHHI(values: number[]): number {
-  const sum = values.reduce((a, b) => a + Math.max(0, b), 0);
-  if (sum === 0) return 0;
+  const clean = values.filter((v) => Number.isFinite(v) && v > 0);
+  const sum = clean.reduce((a, b) => a + b, 0);
+  if (!Number.isFinite(sum) || sum <= 0) return 0;
   let hhi = 0;
-  for (const v of values) {
-    const share = Math.max(0, v) / sum;
+  for (const v of clean) {
+    const share = v / sum;
     hhi += share * share;
   }
-  return hhi;
+  return Number.isFinite(hhi) ? Math.max(0, Math.min(1, hhi)) : 0;
 }
 
 export async function fetchNeuronsLite(
   netuid: number,
   network: BittensorNetwork = "finney"
 ): Promise<MetagraphSnapshot> {
-  const endpoint = RPC_ENDPOINTS[network];
+  const endpoint = resolveNetworkEndpoint(network);
   const param = encodeU16LE(netuid);
   const res = await rpcCall<string>(endpoint, "state_call", [
     "NeuronInfoRuntimeApi_get_neurons_lite",
     param
   ]);
+  if (typeof res.result !== "string") {
+    throw new Error(`Invalid neurons_lite hex payload from ${endpoint}`);
+  }
   const decoded = decodeNeuronsLiteVec(res.result);
   const ns = decoded.neurons;
   const activeNeurons = ns.filter((n) => n.active).length;

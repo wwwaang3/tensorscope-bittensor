@@ -36,6 +36,10 @@ export default function MetagraphTab({ network, initialMetagraphs }: Props) {
   });
 
   const loadLive = async (uid: number) => {
+    if (!Number.isInteger(uid) || uid < 0 || uid > 65535) {
+      setError(`Invalid NetUID (expected integer 0..65535): ${String(uid)}`);
+      return;
+    }
     setNetuidInput(String(uid));
     setLoading(true);
     setError(null);
@@ -84,7 +88,7 @@ export default function MetagraphTab({ network, initialMetagraphs }: Props) {
     a.href = url;
     a.download = `tensorscope-${current.network}-sn${current.netuid}-metagraph.json`;
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   return (

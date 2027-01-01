@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { Component, useCallback, useEffect, useRef, useState } from "react";
 import rawSnapshot from "./data/liveSnapshot.json";
 import {
   fetchAllDynamicInfo,
@@ -22,6 +22,45 @@ interface SnapshotFile {
 
 const SNAP = rawSnapshot as unknown as SnapshotFile;
 
+interface ErrorBoundaryState {
+  hasError: boolean;
+  message: string;
+}
+
+class ErrorBoundary extends Component<{ children: React.ReactNode }, ErrorBoundaryState> {
+  state: ErrorBoundaryState = { hasError: false, message: "" };
+
+  static getDerivedStateFromError(error: unknown): ErrorBoundaryState {
+    return {
+      hasError: true,
+      message: error instanceof Error ? error.message : String(error)
+    };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="card" role="alert" style={{ borderColor: "var(--red)" }}>
+          <div className="card-head">
+            <div className="card-title">Unexpected View Error</div>
+            <span className="badge badge-red">RECOVERABLE</span>
+          </div>
+          <p className="card-sub" style={{ marginBottom: 10 }}>
+            {this.state.message || "A rendering error occurred in this panel."}
+          </p>
+          <button
+            className="btn btn-primary"
+            onClick={() => this.setState({ hasError: false, message: "" })}
+          >
+            Reload View
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function App() {
   const [network, setNetwork] = useState<BittensorNetwork>("finney");
   const [tab, setTab] = useState<TabKey>("dtao");
@@ -33,27 +72,41 @@ export default function App() {
     finney: "snapshot",
     testnet: "snapshot"
   });
+  const [syncError, setSyncError] = useState<Record<BittensorNetwork, string | null>>({
+    finney: null,
+    testnet: null
+  });
   const [syncing, setSyncing] = useState(false);
+  const reqIdRef = useRef(0);
 
-  const syncNetwork = async (net: BittensorNetwork) => {
+  const syncNetwork = useCallback(async (net: BittensorNetwork) => {
+    const reqId = ++reqIdRef.current;
     setSyncing(true);
     try {
       const live = await fetchAllDynamicInfo(net);
       setChains((prev) => ({ ...prev, [net]: live }));
       setSourceMode((prev) => ({ ...prev, [net]: "live" }));
-    } catch {
+      setSyncError((prev) => ({ ...prev, [net]: null }));
+    } catch (err) {
       // Retain verified on-chain snapshot if browser network is unavailable
+      setSyncError((prev) => ({
+        ...prev,
+        [net]: err instanceof Error ? err.message : String(err)
+      }));
     } finally {
-      setSyncing(false);
+      if (reqId === reqIdRef.current) {
+        setSyncing(false);
+      }
     }
-  };
+  }, []);
 
   useEffect(() => {
     syncNetwork(network);
-  }, [network]);
+  }, [network, syncNetwork]);
 
   const activeSnap = chains[network];
   const mode = sourceMode[network];
+  const activeErr = syncError[network];
 
   return (
     <div className="app-shell">
@@ -72,7 +125,11 @@ export default function App() {
         </div>
 
         <div className="topbar-controls">
-          <div className="status-pill" data-source-mode={mode}>
+          <div
+            className="status-pill"
+            data-source-mode={mode}
+            title={activeErr ? `Fallback snapshot active (${activeErr})` : undefined}
+          >
             <span className={`status-dot ${syncing ? "syncing" : mode === "snapshot" ? "snapshot" : ""}`} />
             <span>
               {syncing
@@ -135,12 +192,14 @@ export default function App() {
       </nav>
 
       <main>
-        {tab === "dtao" && <DtaoTab snapshot={activeSnap} />}
-        {tab === "metagraph" && (
-          <MetagraphTab network={network} initialMetagraphs={SNAP.metagraphs} />
-        )}
-        {tab === "yuma" && <YumaLabTab />}
-        {tab === "sdk" && <ScaleSdkTab network={network} specVersion={activeSnap.specVersion} blockNumber={activeSnap.blockNumber} subnetCount={activeSnap.subnets.length} />}
+        <ErrorBoundary key={`${network}-${tab}`}>
+          {tab === "dtao" && <DtaoTab snapshot={activeSnap} />}
+          {tab === "metagraph" && (
+            <MetagraphTab network={network} initialMetagraphs={SNAP.metagraphs} />
+          )}
+          {tab === "yuma" && <YumaLabTab />}
+          {tab === "sdk" && <ScaleSdkTab network={network} specVersion={activeSnap.specVersion} blockNumber={activeSnap.blockNumber} subnetCount={activeSnap.subnets.length} />}
+        </ErrorBoundary>
       </main>
 
       <footer className="footer">

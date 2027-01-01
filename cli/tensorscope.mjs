@@ -14,25 +14,102 @@ import {
   encodeCompact
 } from "../dist-core/index.js";
 
+const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const VALID_NETWORKS = new Set(["finney", "testnet"]);
+const VALID_ATTACKS = new Set(["honest", "cartel", "copy", "sybil"]);
+const ALLOWED_FLAGS = {
+  subnets: new Set(["network", "top", "json"]),
+  metagraph: new Set(["network", "top", "json"]),
+  amm: new Set(["network", "sell", "json"]),
+  "yuma-audit": new Set(["attack", "cartel-stake", "kappa", "bond-alpha", "json"]),
+  verify: new Set([]),
+  help: new Set(["help"])
+};
+
 function parseFlags(argv) {
   const positional = [];
-  const flags = {};
+  const flags = Object.create(null);
+  let afterDoubleDash = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a.startsWith("--")) {
-      const key = a.slice(2);
-      const next = argv[i + 1];
-      if (next !== undefined && !next.startsWith("--")) {
-        flags[key] = next;
-        i++;
+    if (!afterDoubleDash && a === "--") {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (!afterDoubleDash && (a === "-h" || a === "--help")) {
+      flags.help = true;
+      continue;
+    }
+    if (!afterDoubleDash && a.startsWith("--")) {
+      const raw = a.slice(2);
+      const eqIdx = raw.indexOf("=");
+      let key;
+      let val;
+      if (eqIdx !== -1) {
+        key = raw.slice(0, eqIdx);
+        val = raw.slice(eqIdx + 1);
       } else {
-        flags[key] = true;
+        key = raw;
+        const next = argv[i + 1];
+        if (next !== undefined && !next.startsWith("--")) {
+          val = next;
+          i++;
+        } else {
+          val = true;
+        }
       }
+      if (!key || FORBIDDEN_KEYS.has(key)) {
+        throw new Error(`Invalid or forbidden CLI flag: --${key}`);
+      }
+      flags[key] = val;
     } else {
       positional.push(a);
     }
   }
   return { positional, flags };
+}
+
+function parseBoolFlag(value, name) {
+  if (value === undefined || value === false) return false;
+  if (value === true || value === "true") return true;
+  if (value === "false") return false;
+  throw new Error(`Invalid boolean value for --${name}: ${String(value)}`);
+}
+
+function parseNumberFlag(value, name, fallback, min, max, integer = false) {
+  if (value === undefined) return fallback;
+  if (typeof value === "boolean" || value.trim() === "") {
+    throw new Error(`Invalid numeric value for --${name}: ${String(value)}`);
+  }
+  const n = Number(value);
+  if (!Number.isFinite(n) || (integer && !Number.isInteger(n)) || n < min || n > max) {
+    throw new Error(
+      `Flag --${name} must be a${integer ? "n integer" : " number"} in [${min}, ${max}], got: ${String(value)}`
+    );
+  }
+  return n;
+}
+
+function parseNetuid(raw, fallback = 1) {
+  if (raw === undefined) return fallback;
+  if (String(raw).trim() === "") {
+    throw new Error(`Invalid netuid: ${String(raw)}`);
+  }
+  const netuid = Number(raw);
+  if (!Number.isInteger(netuid) || netuid < 0 || netuid > 65535) {
+    throw new Error(`Invalid netuid (expected integer 0..65535): ${String(raw)}`);
+  }
+  return netuid;
+}
+
+function printUsage() {
+  console.log(`TensorScope CLI — Zero-dependency Bittensor Subtensor SCALE SDK & Debugger
+Usage:
+  node cli/tensorscope.mjs subnets [--network finney|testnet] [--top 15] [--json]
+  node cli/tensorscope.mjs metagraph <netuid> [--network finney|testnet] [--top 15] [--json]
+  node cli/tensorscope.mjs amm <netuid> <amount> [--sell] [--network finney|testnet] [--json]
+  node cli/tensorscope.mjs yuma-audit [--attack honest|cartel|copy|sybil] [--cartel-stake 0.35] [--kappa 0.5] [--bond-alpha 0.2] [--json]
+  node cli/tensorscope.mjs verify`);
 }
 
 function pad(str, len, right = false) {
@@ -42,13 +119,40 @@ function pad(str, len, right = false) {
   return right ? gap + s : s + gap;
 }
 
-const { positional, flags } = parseFlags(process.argv.slice(2));
-const cmd = positional[0] || "help";
-const network = flags.network === "testnet" ? "testnet" : "finney";
-const top = Math.max(1, Number(flags.top || 15));
-const asJson = Boolean(flags.json);
+function validateAllowedFlags(cmd, flags) {
+  const allowed = Object.hasOwn(ALLOWED_FLAGS, cmd) ? ALLOWED_FLAGS[cmd] : null;
+  if (!allowed) return;
+  for (const key of Object.keys(flags)) {
+    if (!allowed.has(key)) {
+      throw new Error(`Unknown flag --${key} for command '${cmd}'`);
+    }
+  }
+}
 
 async function run() {
+  const { positional, flags } = parseFlags(process.argv.slice(2));
+  const rawCmd = positional[0];
+  if (!rawCmd || rawCmd === "help" || flags.help) {
+    printUsage();
+    return;
+  }
+  const cmd = rawCmd;
+  if (!Object.hasOwn(ALLOWED_FLAGS, cmd)) {
+    printUsage();
+    throw new Error(`Unknown command: ${cmd}`);
+  }
+  validateAllowedFlags(cmd, flags);
+
+  let network = "finney";
+  if (flags.network !== undefined) {
+    if (typeof flags.network !== "string" || !VALID_NETWORKS.has(flags.network)) {
+      throw new Error(`Invalid --network value (expected finney|testnet): ${String(flags.network)}`);
+    }
+    network = flags.network;
+  }
+  const top = parseNumberFlag(flags.top, "top", 15, 1, 1000, true);
+  const asJson = parseBoolFlag(flags.json, "json");
+
   if (cmd === "subnets") {
     const snap = await fetchAllDynamicInfo(network);
     const sorted = [...snap.subnets].sort((a, b) => b.taoInTao - a.taoInTao).slice(0, top);
@@ -75,8 +179,7 @@ async function run() {
   }
 
   if (cmd === "metagraph") {
-    const netuid = Number(positional[1] ?? 1);
-    if (!Number.isInteger(netuid) || netuid < 0) throw new Error(`Invalid netuid: ${positional[1]}`);
+    const netuid = parseNetuid(positional[1], 1);
     const mg = await fetchNeuronsLite(netuid, network);
     const sorted = [...mg.neurons].sort((a, b) => b.totalStakeTao - a.totalStakeTao).slice(0, top);
     if (asJson) {
@@ -103,9 +206,13 @@ async function run() {
   }
 
   if (cmd === "amm") {
-    const netuid = Number(positional[1] ?? 1);
-    const amount = Number(positional[2] ?? 100);
-    const sell = Boolean(flags.sell);
+    const netuid = parseNetuid(positional[1], 1);
+    const rawAmount = positional[2];
+    const amount = rawAmount === undefined ? 100 : Number(rawAmount);
+    if ((rawAmount !== undefined && String(rawAmount).trim() === "") || !Number.isFinite(amount) || amount <= 0 || amount > 1e18) {
+      throw new Error(`Invalid swap amount (expected positive finite number <= 1e18): ${String(rawAmount)}`);
+    }
+    const sell = parseBoolFlag(flags.sell, "sell");
     const snap = await fetchAllDynamicInfo(network);
     const subnet = snap.subnets.find((s) => s.netuid === netuid);
     if (!subnet) throw new Error(`Subnet SN${netuid} not found on ${network}`);
@@ -126,10 +233,18 @@ async function run() {
   }
 
   if (cmd === "yuma-audit") {
-    const attack = ["honest", "cartel", "copy", "sybil"].includes(flags.attack) ? flags.attack : "cartel";
-    const cartelStake = Number(flags["cartel-stake"] ?? 0.35);
-    const kappa = Number(flags.kappa ?? 0.5);
-    const bondAlpha = Number(flags["bond-alpha"] ?? 0.2);
+    let attack = "cartel";
+    if (flags.attack !== undefined) {
+      if (typeof flags.attack !== "string" || !VALID_ATTACKS.has(flags.attack)) {
+        throw new Error(
+          `Invalid --attack value (expected honest|cartel|copy|sybil): ${String(flags.attack)}`
+        );
+      }
+      attack = flags.attack;
+    }
+    const cartelStake = parseNumberFlag(flags["cartel-stake"], "cartel-stake", 0.35, 0.05, 0.65);
+    const kappa = parseNumberFlag(flags.kappa, "kappa", 0.5, 0.01, 1);
+    const bondAlpha = parseNumberFlag(flags["bond-alpha"], "bond-alpha", 0.2, 0, 1);
     const cfg = buildYumaPreset(attack, { cartelStake, kappa, bondAlpha });
     const res = runYumaSimulation(cfg);
     if (asJson) {
@@ -194,13 +309,29 @@ async function run() {
 
     // 6. SS58 validity across real decoded Finney hotkey
     const firstKey = sn1.neurons[0]?.hotkey || "";
-    const parsedReal = decodeSS58(firstKey);
-    record("real_finney_ss58_checksum", parsedReal.prefix === 42 && parsedReal.pubkey.length === 32, shortSS58(firstKey, 8, 6));
+    try {
+      const parsedReal = decodeSS58(firstKey);
+      record(
+        "real_finney_ss58_checksum",
+        parsedReal.prefix === 42 && parsedReal.pubkey.length === 32,
+        shortSS58(firstKey, 8, 6)
+      );
+    } catch (err) {
+      record("real_finney_ss58_checksum", false, String(err.message || err));
+    }
 
     // 7. dTAO AMM conservation
     const snNonRoot = finney.subnets.find((s) => s.netuid === 1 && s.taoInTao > 0);
-    const q = quoteTaoToAlpha(snNonRoot, 250);
-    record("dtao_amm_k_conservation", q.invariantPreserved && q.outputAmount > 0, `250τ -> ${q.outputAmount.toFixed(2)}α impact=${q.priceImpactBps.toFixed(1)}bps`);
+    if (snNonRoot) {
+      const q = quoteTaoToAlpha(snNonRoot, 250);
+      record(
+        "dtao_amm_k_conservation",
+        q.invariantPreserved && q.outputAmount > 0,
+        `250τ -> ${q.outputAmount.toFixed(2)}α impact=${q.priceImpactBps.toFixed(1)}bps`
+      );
+    } else {
+      record("dtao_amm_k_conservation", false, "SN1 pool missing or empty");
+    }
 
     // 8. Emission share sum = 100%
     const sumPct = finney.subnets.filter((s) => s.netuid !== 0).reduce((a, s) => a + s.emissionSharePct, 0);
@@ -218,14 +349,6 @@ async function run() {
     console.log(`\nSummary: ${passed}/${checks.length} PASS`);
     process.exit(passed === checks.length ? 0 : 1);
   }
-
-  console.log(`TensorScope CLI — Zero-dependency Bittensor Subtensor SCALE SDK & Debugger
-Usage:
-  node cli/tensorscope.mjs subnets [--network finney|testnet] [--top 15] [--json]
-  node cli/tensorscope.mjs metagraph <netuid> [--network finney|testnet] [--top 15] [--json]
-  node cli/tensorscope.mjs amm <netuid> <amount> [--sell] [--network finney|testnet] [--json]
-  node cli/tensorscope.mjs yuma-audit [--attack honest|cartel|copy|sybil] [--cartel-stake 0.35] [--kappa 0.5] [--json]
-  node cli/tensorscope.mjs verify`);
 }
 
 run().catch((err) => {

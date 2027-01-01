@@ -39,29 +39,42 @@ flowchart LR
 
 ---
 
-## Live On-Chain Verification Evidence (2026-12-31)
+## Live On-Chain Verification Evidence (2027-01-01)
 
-Verified live read-only (`$0.00` wallet spend) against Bittensor **`node-subtensor` `specVersion: 607`** (`eth_chainId: 964`, `ss58Format: 42`, `tokenDecimals: 9`) with **zero trailing bytes**:
+Verified live read-only (`$0.00` wallet spend) against Bittensor **`node-subtensor` `specVersion: 608`** (`eth_chainId: 964`, `ss58Format: 42`, `tokenDecimals: 9`) with **zero trailing bytes**:
 
 | Check | Network / Endpoint | Block | Runtime Payload | SCALE Parity |
 | --- | --- | --- | --- | --- |
-| `SubnetInfoRuntimeApi_get_all_dynamic_info` | Finney (`entrypoint-finney.opentensor.ai`) | `#9,841,546` | `147/147` subnets | `62,858 / 62,858 B` (`trailing=0`) |
-| `eth_chainId` + `get_all_dynamic_info` | Finney (`lite.chain.opentensor.ai`) | `#9,841,545` | `chain 964`, `147` subnets | exact (`trailing=0`) |
-| `SubnetInfoRuntimeApi_get_all_dynamic_info` | Bittensor Testnet (`test.finney.opentensor.ai`) | `#8,781,025` | `829` subnets | `157,202 / 157,202 B` (`trailing=0`) |
-| `NeuronInfoRuntimeApi_get_neurons_lite(1)` | Finney SN1 (Apex) | Live snapshot | `256` UIDs, `10` vals, `1` public axon (`0.4%`), Gini `0.990` | `47,005 / 47,005 B` (`trailing=0`) |
-| `NeuronInfoRuntimeApi_get_neurons_lite(64)` | Finney SN64 (Chutes) | Live snapshot | `256` UIDs, `19` vals, `6` public axons (`2.3%`), Gini `0.980` | `47,457 / 47,457 B` (`trailing=0`) |
+| `SubnetInfoRuntimeApi_get_all_dynamic_info` | Finney (`entrypoint-finney.opentensor.ai`) | `#9,848,198` | `147/147` subnets | `62,809 / 62,809 B` (`trailing=0`) |
+| `eth_chainId` + `get_all_dynamic_info` | Finney (`lite.chain.opentensor.ai`) | `#9,848,203` | `chain 964`, `147` subnets | `62,795 / 62,795 B` (`trailing=0`) |
+| `SubnetInfoRuntimeApi_get_all_dynamic_info` | Bittensor Testnet (`test.finney.opentensor.ai`) | `#8,787,676` | `835` subnets | `158,371 / 158,371 B` (`trailing=0`) |
+| `NeuronInfoRuntimeApi_get_neurons_lite(1)` | Finney SN1 (Apex) | Live snapshot | `256` UIDs, `10` vals, `1` public axon (`0.4%`), Gini `0.990` | `47,019 / 47,019 B` (`trailing=0`) |
+| `NeuronInfoRuntimeApi_get_neurons_lite(64)` | Finney SN64 (Chutes) | Live snapshot | `256` UIDs, `18` vals, `6` public axons (`2.3%`), Gini `0.978` | `47,454 / 47,454 B` (`trailing=0`) |
 
 - **TypeScript Check (`npx tsc --noEmit` & `npm run build:core`):** `0` errors.
-- **Automated Test & Fuzz Suite (`npm test`):** `39/39 PASS` (`0` failed) — covers:
-  - SCALE compact modes 0–3, `I96F32`, `Option`, `Vec<Compact<u8>>`, plus **500** randomized Compact roundtrips, **200** compound frame fuzz roundtrips with EOF truncation & trailing-byte guards, and malformed input rejections.
-  - SS58 prefix-42 & 2-byte prefixes with **100** randomized roundtrips and single-char checksum tampering rejections.
-  - BigInt dTAO AMM `k`-invariant conservation (`k_after >= k_before`), zero/negative/`NaN`/`Infinity`/empty/1-rao dust edge cases, 100× whale bounds, buy→sell non-arbitrage roundtrip, **200** randomized synthetic pool fuzz swaps, and a sweep over all **146** live non-root Finney pools.
-  - Yuma Consensus 2 cartel/copy/sybil invariants, `W̄_ij <= C_j` clipping sweep across presets × `kappa` × `cartelStake` (including quorum deadlock when `max(honest, cartel) < kappa`), `kappa` boundary transition (`0.49`→`0.50`→`0.51`), `bondAlpha` EMA sensitivity, and zero-stake degeneracy.
+- **Automated Test, Fuzz & Adversarial Suite (`npm test`):** `68/68 PASS` (`0` failed, expanded from `39/39`) — covers:
+  - SCALE compact modes 0–3, `I96F32`/`I128` min/max, `Option`, `Vec<Compact<u8>>`, **500** randomized Compact roundtrips, **200** compound frame fuzz roundtrips, plus adversarial rejections for non-canonical compact encodings, partial/signed/whitespace hex, negative/`NaN` read lengths, DoS length bombs, and out-of-range `Compact<u8>` elements.
+  - SS58 prefix-42 & 2-byte prefixes (64–16383) with **100** randomized roundtrips, checksum tampering, reserved high-bit prefix (`0x80+`), non-canonical 2-byte prefix, reserved prefixes `46`/`47`, Base58 alphabet/length DoS, and payload-size rejections.
+  - BigInt dTAO AMM `k`-invariant conservation (`k_after >= k_before`), zero/negative/`NaN`/`Infinity`/empty/1-rao dust edge cases, `>2^1024` reserve ratios, `MAX_TAO_INPUT` non-depletion, negative/malformed reserve rejections, buy→sell non-arbitrage roundtrip, **200** randomized synthetic pool fuzz swaps, and a sweep over all **146** live non-root Finney pools.
+  - Yuma Consensus 2 cartel/copy/sybil invariants, `W̄_ij <= C_j` clipping sweep across presets × `kappa` × `cartelStake`, **100** randomized topology fuzz trials, `kappa` boundary transition (`0.49`→`0.50`→`0.51`), `bondAlpha` sensitivity, `NaN`/`Infinity`/negative weights/stakes/`prevBonds` sanitization, ragged weight rows, and empty validator/miner sets.
+  - Subtensor RPC & CLI hardening: HTTPS/loopback URL enforcement, read-only method blocklist (`author_submit*`, `eth_send*`, `personal_*`, `wallet_*`), malformed JSON-RPC & HTTP `400` non-retry tests on local ephemeral mock servers, IPv4/IPv6 non-routable range validation, prototype-pollution-safe CLI flag parsing, `--key=value` parsing, numeric/boolean validation, and proper exit codes.
   - Live read-only Finney (`entrypoint-finney` & `lite.chain.opentensor.ai` chain `964`), Testnet, SN1 metagraph, and owner key SS58 decoding.
-- **CLI Self-Check (`node cli/tensorscope.mjs verify`):** `10/10 PASS` (Finney `#9,841,561`, Testnet `#8,781,039`, `specVersion 607`, `147` Finney / `829` Testnet subnets).
-- **Browser QA (Headless Chrome):** Live Finney RPC sync verified (`#9,841,565`, `spec 607`, `147 SN`), `0` console errors, `0` uncaught page errors, `0px` horizontal overflow at desktop (`1280×720`) and mobile (`375×812`).
+- **CLI Self-Check (`node cli/tensorscope.mjs verify`):** `10/10 PASS` (Finney `#9,848,200`, Testnet `#8,787,677`, `specVersion 608`, `147` Finney / `835` Testnet subnets).
+- **Browser QA (Headless Chrome, isolated temp profile):** Live Finney RPC sync verified (`#9,848,205`, `spec 608`, `147 SN`), inline SVG favicon present, `0` console errors, `0` uncaught page errors, `0` HTTP `404`/failed responses, and `0px` horizontal overflow across all 4 tabs at `1280×800` and `1440×900`.
 
-> **Scope note:** TensorScope is a purely read-only developer SDK, debugger, CLI, and simulation lab. The bundled `src/data/liveSnapshot.json` offline fallback was captured read-only on `2026-12-31T11:29–11:30Z` (`$0.00` wallet spend), and the web UI automatically re-syncs directly against live Finney/Testnet RPC whenever reachable.
+### Adversarial Self-Audit & Hardening Summary
+
+| Surface | Key Issues Fixed |
+| --- | --- |
+| `src/core/scale.ts` | Replaced permissive `parseInt` hex parsing with strict regex + size cap; safe-int/overflow-safe `ensure()`; pre-allocation DoS caps on `Vec`/`Compact<u8>`; `u8 <= 255` bounds check; canonical mode 1/2/3 compact enforcement. |
+| `src/core/ss58.ts` | Rejected reserved high-bit prefix bytes (`0x80+`), non-canonical 2-byte prefixes (`< 64`), and registry-reserved prefixes `46`/`47`; added Base58 length DoS cap (`<= 64`) and `Uint8Array` type check. |
+| `src/core/dtaoAmm.ts` | Validated non-negative decimal reserve strings; prevented `taoToRao` float→`Infinity` `RangeError`; added `safeRatio` for `>2^1024` reserves; sanitized invalid inputs on Root SN0 & zero-input quotes; enforced `newReserve >= 1n` in invariant flag. |
+| `src/core/yumaSim.ts` | Sanitized `NaN`/`Infinity`/negative weights, stakes, and `prevBonds`; padded/truncated ragged weight rows; clamped `kappa`/`bondAlpha`/`cartelStake`; added `1e-12` quantile rounding tolerance; reported `DEGRADED` on empty/zero-stake sets. |
+| `src/core/subtensor.ts` | Enforced HTTPS/loopback URLs, read-only RPC method blocklist, timeout/retry bounds, JSON-RPC envelope validation, and non-retry on `4xx` (excl. `429`); guarded `Object.hasOwn(RPC_ENDPOINTS, network)` & strict block hex parsing; hardened `formatIP`, `computeGini`, `computeHHI`, and `stakeVecLen` bounds. |
+| `cli/tensorscope.mjs` | Switched `flags` to `Object.create(null)` blocking `__proto__`/`constructor`/`prototype`; added allow-listed per-command flags, `--key=value`, strict boolean/integer/range/network/attack validation, non-zero exit codes on invalid inputs/commands, and guarded `verify` lookups. |
+| `src/App.tsx`, `index.html` | Added React `ErrorBoundary` around `<main>`, request-sequence guard against rapid network-switch races, fallback error tooltip, deferred `URL.revokeObjectURL` on export, and inline SVG favicon (eliminating `/favicon.ico` `404`). |
+
+> **Scope note:** TensorScope is a purely read-only developer SDK, debugger, CLI, and simulation lab. The bundled `src/data/liveSnapshot.json` offline fallback was captured read-only on `2027-01-01T09:40Z` (`$0.00` wallet spend), and the web UI automatically re-syncs directly against live Finney/Testnet RPC whenever reachable.
 
 ---
 
@@ -84,7 +97,7 @@ git clone https://github.com/wwwaang3/tensorscope-bittensor.git
 cd tensorscope-bittensor
 npm install
 
-# Run full offline, fuzz + live Finney/Testnet test suite (39/39)
+# Run full offline, fuzz, adversarial + live Finney/Testnet test suite (68/68)
 npm test
 
 # Run structured CLI verification (10/10)
@@ -124,7 +137,7 @@ const audit = runYumaSimulation(buildYumaPreset("cartel", { cartelStake: 0.35, k
 ## Short Pitch & Go-To-Market Strategy
 
 - **Target Users:** Bittensor subnet teams, validator operators, dTAO analytics builders, and hackathon teams building TypeScript/browser tooling without running a Python backend.
-- **Differentiation:** Unlike heavy full-node SDKs or closed-source explorers, TensorScope runs 100% client-side in <370 kB gzipped (including the bundled offline snapshot of `147` Finney + `829` Testnet subnets) with deterministic byte-exact parity assertions and an interactive adversarial Yuma lab.
+- **Differentiation:** Unlike heavy full-node SDKs or closed-source explorers, TensorScope runs 100% client-side in ~372 kB gzipped (including the bundled offline snapshot of `147` Finney + `835` Testnet subnets) with deterministic byte-exact parity assertions and an interactive adversarial Yuma lab.
 - **Roadmap & Sustainability:**
   1. Publish standalone `@tensorscope/scale-sdk` npm package supporting `SubtensorModule` storage queries and runtime metadata drift alerts.
   2. Add CI GitHub Action monitoring axon uptime, Gini drift, and cartel threshold risks for subscribing subnet owners.

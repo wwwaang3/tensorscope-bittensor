@@ -27,8 +27,15 @@ function encodeBase58(bytes: Uint8Array): string {
   return chars.join("");
 }
 
+const MAX_SS58_STRING_LENGTH = 64;
+
 function decodeBase58(str: string): Uint8Array {
-  if (!str) throw new Error("Empty Base58 string");
+  if (typeof str !== "string" || str.length === 0) {
+    throw new Error("Empty Base58 string");
+  }
+  if (str.length > MAX_SS58_STRING_LENGTH) {
+    throw new Error(`SS58 Base58 string too long: ${str.length}`);
+  }
   let zeros = 0;
   while (zeros < str.length && str[zeros] === "1") zeros++;
 
@@ -55,6 +62,9 @@ function prefixBytes(networkPrefix: number): Uint8Array {
   if (!Number.isInteger(networkPrefix) || networkPrefix < 0 || networkPrefix > 16383) {
     throw new Error(`SS58 prefix out of range: ${networkPrefix}`);
   }
+  if (networkPrefix === 46 || networkPrefix === 47) {
+    throw new Error(`SS58 prefix ${networkPrefix} is reserved`);
+  }
   if (networkPrefix < 64) {
     return Uint8Array.of(networkPrefix);
   }
@@ -72,6 +82,9 @@ function ss58Checksum(payload: Uint8Array): Uint8Array {
 }
 
 export function encodeSS58(pubkey: Uint8Array, networkPrefix = 42): string {
+  if (!(pubkey instanceof Uint8Array)) {
+    throw new Error("SS58 expects Uint8Array AccountId");
+  }
   if (pubkey.length !== 32) {
     throw new Error(`SS58 expects 32-byte AccountId, got ${pubkey.length}`);
   }
@@ -88,8 +101,11 @@ export function encodeSS58(pubkey: Uint8Array, networkPrefix = 42): string {
 
 export function decodeSS58(address: string): { prefix: number; pubkey: Uint8Array } {
   const raw = decodeBase58(address);
-  if (raw.length < 35) {
-    throw new Error(`SS58 address too short: ${raw.length} bytes`);
+  if (raw.length < 35 || raw.length > 36) {
+    throw new Error(`Invalid SS58 payload length: ${raw.length} bytes`);
+  }
+  if ((raw[0] & 0x80) !== 0) {
+    throw new Error(`Invalid SS58 reserved prefix byte: 0x${raw[0].toString(16)}`);
   }
   let preLen = 1;
   let prefix = raw[0];
@@ -98,6 +114,12 @@ export function decodeSS58(address: string): { prefix: number; pubkey: Uint8Arra
     const b0 = raw[0];
     const b1 = raw[1];
     prefix = ((b0 & 0x3f) << 2) | (b1 >> 6) | ((b1 & 0x3f) << 8);
+    if (prefix < 64) {
+      throw new Error(`Non-canonical 2-byte SS58 prefix: ${prefix}`);
+    }
+  }
+  if (prefix === 46 || prefix === 47) {
+    throw new Error(`SS58 prefix ${prefix} is reserved`);
   }
   if (raw.length !== preLen + 32 + 2) {
     throw new Error(`Invalid SS58 payload length: ${raw.length}`);
@@ -105,7 +127,7 @@ export function decodeSS58(address: string): { prefix: number; pubkey: Uint8Arra
   const payload = raw.slice(0, preLen + 32);
   const providedCheck = raw.slice(preLen + 32);
   const expectedCheck = ss58Checksum(payload);
-  if (providedCheck[0] !== expectedCheck[0] || providedCheck[1] !== expectedCheck[1]) {
+  if (((providedCheck[0] ^ expectedCheck[0]) | (providedCheck[1] ^ expectedCheck[1])) !== 0) {
     throw new Error("Invalid SS58 blake2b checksum");
   }
   return {
@@ -115,6 +137,7 @@ export function decodeSS58(address: string): { prefix: number; pubkey: Uint8Arra
 }
 
 export function shortSS58(address: string, head = 6, tail = 5): string {
-  if (!address || address.length <= head + tail + 2) return address;
+  if (typeof address !== "string" || !address) return "";
+  if (address.length <= head + tail + 2) return address;
   return `${address.slice(0, head)}…${address.slice(-tail)}`;
 }
